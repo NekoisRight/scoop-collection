@@ -1,0 +1,50 @@
+{
+    "version": "2.5.5",
+    "description": "Easily download and manage single-player game cheats for your convenience",
+    "homepage": "https://gamezonelabs.com",
+    "license": {
+        "identifier": "GPL-3.0-only"
+    },
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/dyang886/Game-Cheats-Manager/releases/download/v2.5.5/Game.Cheats.Manager.Setup.2.5.5.exe",
+            "hash": "bb118a43ff00a6852a366be39eae8504e33c7bfdeff0749e595cb24dcd339d7c"
+        }
+    },
+    "extract_to": "app",
+    "bin": "app\\Game.Cheats.Manager.Setup.2.5.5.exe",
+    "pre_install": [
+        "if (!$bucket) { $bucket = 'collection' }",
+        ". $bucketsdir\\$bucket\\util\\_.ps1",
+        "A-Start-Install"
+    ],
+    "post_install": [
+        "if (!$bucket) { $bucket = 'collection' }",
+        ". $bucketsdir\\$bucket\\util\\_.ps1",
+        "A-Complete-Install"
+    ],
+    "pre_uninstall": [
+        "if (!$bucket) { $bucket = 'collection' }",
+        ". $bucketsdir\\$bucket\\util\\_.ps1",
+        "A-Start-Uninstall",
+        "A-Stop-Process",
+        "A-Remove-Link"
+    ],
+    "post_uninstall": [
+        "if (!$bucket) { $bucket = 'collection' }",
+        ". $bucketsdir\\$bucket\\util\\_.ps1",
+        "A-Complete-Uninstall"
+    ],
+    "checkver": {
+        "github": {
+            "channel": "latest"
+        }
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/dyang886/Game-Cheats-Manager/releases/download/v$version/Game.Cheats.Manager.Setup.$version.exe"
+            }
+        }
+    }
+}
