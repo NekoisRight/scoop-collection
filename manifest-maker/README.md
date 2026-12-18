@@ -1,12 +1,13 @@
 # manifest-maker
 
-根据 **GitHub Release** 或 **winget** 自动生成符合本仓库（`collection` bucket）规则的 Scoop manifest，并可选地登录 GitHub 后自动提交、推送或发起 Pull Request。
+根据 **GitHub Release** 或 **winget** 自动生成符合本仓库（`collection` bucket）规则的 Scoop manifest，并可选地登录 GitHub 后自动提交、推送或发起 Pull Request；也支持查看、搜索、删除已有应用并提交。
 
 - 提前选择来源：`github` 或 `winget`
 - 自动查询最新版本、下载地址与 SHA256
 - 自动探测安装包类型（Inno Setup / NSIS / MSI / 便携式等）并写入 abyss 风格的生命周期钩子
 - 自动生成 `checkver` 与 `autoupdate`，与仓库现有的 GitHub Actions 自动更新流程兼容
 - 生成后先做字段校验和 `checkver` 校验，再提交
+- 查看 / 搜索 `bucket/` 中所有应用，选择废弃应用后删除并提交（自动清理空目录并更新应用列表）
 - 有仓库写权限时直接提交并推送；没有写权限时自动 Fork 并创建 PR，方便他人协作贡献
 
 ## 目录结构
@@ -56,6 +57,7 @@ pwsh -NoProfile -File .\manifest-maker\manifest-maker.ps1
 3. 登录 / 刷新 GitHub 授权
 4. 校验已有 manifest
 5. 提交已有 manifest（推送或 PR）
+6. 查看 / 搜索 / 删除应用
 0. 退出
 ```
 
@@ -76,7 +78,16 @@ pwsh -File .\manifest-maker\manifest-maker.ps1 check <manifest文件>
 
 # 提交已有 manifest
 pwsh -File .\manifest-maker\manifest-maker.ps1 submit <manifest文件> [选项]
+
+# 查看 / 搜索应用（关键词可匹配应用名、版本、来源、说明）
+pwsh -File .\manifest-maker\manifest-maker.ps1 list [关键词]
+
+# 删除应用并提交（支持应用名、通配符或列表中的编号；不带参数时进入搜索选择）
+pwsh -File .\manifest-maker\manifest-maker.ps1 remove AppName [选项]
+pwsh -File .\manifest-maker\manifest-maker.ps1 remove
 ```
+
+`remove` 在交互模式下会先显示应用列表，可输入关键词搜索、输入编号选择（多个用逗号分隔），确认后删除 manifest 并提交；提交前会自动清理空的 Publisher / 首字母目录，并更新 `README.md` 与 `APPS.md` 的应用列表。
 
 ### 选项
 
@@ -168,13 +179,14 @@ pwsh -File .\manifest-maker\manifest-maker.ps1 submit <manifest文件> [选项]
 
 - 新增：`<AppName>: add version <version>`
 - 更新：`<AppName>: update to version <version>`
+- 删除：`<AppName>: remove`（多个为 `Remove N manifests`）
 
 提交前会：
 
 1. 校验 JSON 与必填字段
 2. 调用仓库自带 `bin/checkver.ps1` 做只读校验（winget 校验产生的 `_.json` 已被 `.gitignore` 忽略）
 3. 同步远端分支（如落后则 `git pull --ff-only`）
-4. 只暂存本次生成的 manifest 文件（不会带入其他未提交改动）；同时自动运行 `script/update-readme.ps1` 更新根 README 的应用列表，如列表有变化会一并提交
+4. 只暂存本次操作的 manifest 文件（不会带入其他未提交改动）；同时自动运行 `script/update-readme.ps1` 更新 `README.md` 中的应用统计与 `APPS.md` 完整列表，如有变化会一并提交
 
 ### 其他人如何参与贡献
 
@@ -202,6 +214,14 @@ pwsh -File .\manifest-maker\manifest-maker.ps1 submit <manifest文件> [选项]
 
 # winget：生成用户范围安装的清单（如 zTools.zTools）
 .\manifest-maker\manifest-maker.cmd winget zTools.zTools -AppName zTools.zTools -Homepage https://github.com/ZToolsCenter/ZTools
+
+# 查看 / 搜索应用
+.\manifest-maker\manifest-maker.cmd list
+.\manifest-maker\manifest-maker.cmd list shell
+
+# 删除应用（先 -DryRun 预览，确认无误后去掉 -DryRun 或加 -Yes）
+.\manifest-maker\manifest-maker.cmd remove zTools.zTools -DryRun -Yes
+.\manifest-maker\manifest-maker.cmd remove zTools.zTools -Yes
 ```
 
 ## 注意事项

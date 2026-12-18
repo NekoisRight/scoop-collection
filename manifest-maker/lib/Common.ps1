@@ -90,7 +90,7 @@ function Read-Confirm {
     $d = if ($Default) { 'Y/n' } else { 'y/N' }
     while ($true) {
         $v = Read-Host "$Prompt [$d]"
-        if ([string]::IsNullOrWhiteSpace($v)) { return $Default }
+        if ($null -eq $v -or [string]::IsNullOrWhiteSpace($v)) { return $Default }
         switch -Regex ($v.Trim()) {
             '^(y|yes)$' { return $true }
             '^(n|no)$' { return $false }
@@ -462,21 +462,28 @@ function Get-PwshPath {
 }
 
 function Update-ReadmeAppList {
-    $script = Join-Path $script:RepoRoot 'script\update-readme.ps1'
-    if (-not (Test-Path -LiteralPath $script)) { return $false }
+    $updater = Join-Path $script:RepoRoot 'script\update-readme.ps1'
+    if (-not (Test-Path -LiteralPath $updater)) { return $false }
     $pwsh = Get-PwshPath
     if (-not $pwsh) { return $false }
-    $readme = Join-Path $script:RepoRoot 'README.md'
-    $before = if (Test-Path -LiteralPath $readme) { Get-FileSha256 $readme } else { '' }
+    $docs = @('README.md', 'APPS.md')
+    $hashDocs = {
+        $parts = foreach ($d in $docs) {
+            $p = Join-Path $script:RepoRoot $d
+            if (Test-Path -LiteralPath $p) { "$d=$(Get-FileSha256 $p)" } else { "$d=" }
+        }
+        return ($parts -join ';')
+    }
+    $before = & $hashDocs
     try {
-        $out = & $pwsh -NoProfile -File $script 2>&1 | Out-String
+        $out = & $pwsh -NoProfile -File $updater 2>&1 | Out-String
         if ($out.Trim()) { Write-Info $out.Trim() }
     }
     catch {
-        Write-WarnMsg "README 应用列表更新失败: $($_.Exception.Message)"
+        Write-WarnMsg "应用列表更新失败: $($_.Exception.Message)"
         return $false
     }
-    $after = if (Test-Path -LiteralPath $readme) { Get-FileSha256 $readme } else { '' }
+    $after = & $hashDocs
     return ($before -ne $after)
 }
 
@@ -484,4 +491,79 @@ function Get-ScoopPath {
     $cmd = Get-Command scoop -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     return $null
+}
+
+function Get-BucketApps {
+    param([string]$RepoRoot = $script:RepoRoot)
+    $bucketDir = Join-Path $RepoRoot 'bucket'
+    if (-not (Test-Path -LiteralPath $bucketDir)) { return @() }
+    $rootFull = [System.IO.Path]::GetFullPath($RepoRoot).TrimEnd('\') + '\'
+    $apps = foreach ($file in Get-ChildItem -LiteralPath $bucketDir -Recurse -Filter '*.json' -File) {
+        $json = $null
+        try {
+            $json = [System.IO.File]::ReadAllText($file.FullName) | ConvertFrom-Json -ErrorAction Stop
+        }
+        catch {
+            Write-WarnMsg "跳过无法解析的 manifest: $($file.FullName)"
+            continue
+        }
+        $source = if ($json.checkver -and $json.checkver.winget) { 'winget' }
+        elseif ($json.checkver -and $json.checkver.github) { 'github' }
+        elseif ($json.checkver) { 'other' }
+        else { 'unknown' }
+        $full = [System.IO.Path]::GetFullPath($file.FullName)
+        $rel = if ($full.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $full.Substring($rootFull.Length) -replace '\\', '/'
+        }
+        else { $file.FullName }
+        [pscustomobject]@{
+            Name         = $file.BaseName
+            Version      = [string]$json.version
+            Description  = (([string]$json.description) -replace '\r?\n', ' ').Trim()
+            Source       = $source
+            Publisher    = $file.Directory.Name
+            RelativePath = $rel
+            FullPath     = $full
+        }
+    }
+    return @($apps | Sort-Object -Property @{ Expression = { $_.Name.ToLowerInvariant() } })
+}
+
+function Find-BucketApps {
+    param(
+        [object[]]$Apps,
+        [string]$Query = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($Query)) { return @($Apps) }
+    $terms = @($Query.Trim() -split '\s+' | Where-Object { $_ })
+    $result = foreach ($app in $Apps) {
+        $haystack = "$($app.Name) $($app.Publisher) $($app.Version) $($app.Source) $($app.Description)"
+        $matched = $true
+        foreach ($term in $terms) {
+            if ($haystack -notlike "*$term*") { $matched = $false; break }
+        }
+        if ($matched) { $app }
+    }
+    return @($result)
+}
+
+function Remove-EmptyParentDirectories {
+    param(
+        [string]$Path,
+        [string]$RepoRoot = $script:RepoRoot
+    )
+    $bucketRoot = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot 'bucket')).TrimEnd('\')
+    $dir = Split-Path -Parent ([System.IO.Path]::GetFullPath($Path))
+    while ($dir) {
+        $dirTrim = $dir.TrimEnd('\')
+        if ($dirTrim.Equals($bucketRoot, [System.StringComparison]::OrdinalIgnoreCase)) { break }
+        if (-not ($dirTrim + '\').StartsWith($bucketRoot + '\', [System.StringComparison]::OrdinalIgnoreCase)) { break }
+        if (-not (Test-Path -LiteralPath $dirTrim)) { break }
+        $hasChild = @(Get-ChildItem -LiteralPath $dirTrim -Force -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0
+        if ($hasChild) { break }
+        Remove-Item -LiteralPath $dirTrim -Force -ErrorAction SilentlyContinue
+        $parent = Split-Path -Parent $dirTrim
+        if (-not $parent -or $parent -eq $dirTrim) { break }
+        $dir = $parent
+    }
 }

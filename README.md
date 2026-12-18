@@ -4,18 +4,17 @@
 
 ## 包含应用
 
-> 下方应用列表由 [`script/update-readme.ps1`](script/update-readme.ps1) 根据 `bucket/` 下的清单自动生成，新增应用后无需手动修改本列表（GitHub Actions 会自动更新；本地可运行 `pwsh -NoProfile -File .\script\update-readme.ps1`）。
+> 下方应用统计与 [APPS.md](APPS.md) 中的完整列表由 [`script/update-readme.ps1`](script/update-readme.ps1) 根据 `bucket/` 下的清单自动生成，新增或删除应用后无需手动修改（GitHub Actions 会自动更新；本地可运行 `pwsh -NoProfile -File .\script\update-readme.ps1`）。
 
 <!-- apps:start -->
-| 应用 | 说明 |
-| --- | --- |
-| `abgox.PSCompletions` | 适用于 PowerShell 和其他 Shell 的强大的命令补全器，由 Rust 与 Lua 驱动 \| Powerful Shell Completions for PowerShell and other shells, powered by Rust and Lua |
-| `abgox.scoop-i18n` | Scoop 的国际化解决方案(语言包)，提升不同语言的用户使用 Scoop 时的体验 \| An internationalization tool (language pack) for Scoop helps users of different languages use Scoop more easily |
-| `Anthropic.ClaudeCode` | 在终端中直接释放 Claude 的强大功能 \| Unleash Claude's raw power directly in your terminal |
-| `Dyang886.GameCheatsManager` | Easily download and manage single-player game cheats for your convenience |
-| `JanDeDobbeleer.OhMyPosh` | 适用于任何 shell 的提示主题引擎 \| A prompt theme engine for any shell |
-| `Predidit.Kazumi` | 基于自定义规则的动漫番剧采集软件 \| A custom rule based anime collection APP |
-| `zTools.zTools` | 一个高性能、可扩展的应用启动器和插件平台 \| A High-Performance, Extensible Application Launcher and Plugin Platform |
+共 **7** 个应用，完整列表与说明见 [APPS.md](APPS.md)。
+
+<details>
+<summary>应用名称列表</summary>
+
+`abgox.PSCompletions` · `abgox.scoop-i18n` · `Anthropic.ClaudeCode` · `Dyang886.GameCheatsManager` · `JanDeDobbeleer.OhMyPosh` · `Predidit.Kazumi` · `zTools.zTools`
+
+</details>
 <!-- apps:end -->
 
 ## 添加仓库

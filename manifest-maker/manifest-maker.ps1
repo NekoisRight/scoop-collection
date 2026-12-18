@@ -11,6 +11,8 @@
       manifest-maker.ps1 login                        登录 GitHub（并配置 git 凭据）
       manifest-maker.ps1 submit <manifest文件> [选项] 提交已生成的 manifest
       manifest-maker.ps1 check <manifest文件>         校验 manifest（JSON/字段/checkver）
+      manifest-maker.ps1 list [关键词]                查看 / 搜索 bucket 中的应用
+      manifest-maker.ps1 remove [应用名或编号...] [选项] 删除应用并提交（不带参数时进入搜索选择）
 
     常用选项:
       -AppName <Publisher.Name>   -Publisher <目录名>   -Description <文本>   -Homepage <URL>
@@ -25,6 +27,8 @@ param(
     [string]$Command = '',
     [Parameter(Position = 1)]
     [string]$Target = '',
+    [Parameter(ValueFromRemainingArguments)]
+    [string[]]$Rest,
     [string]$AppName,
     [string]$Publisher,
     [string]$Description,
@@ -76,6 +80,8 @@ manifest-maker - Scoop manifest 自动生成工具
   manifest-maker.ps1 login                         登录 GitHub 并配置 git 凭据
   manifest-maker.ps1 submit <manifest文件> [选项]  提交已生成的 manifest
   manifest-maker.ps1 check <manifest文件>          校验 manifest
+  manifest-maker.ps1 list [关键词]                 查看 / 搜索 bucket 中的应用
+  manifest-maker.ps1 remove [应用名或编号...] [选项] 删除应用并提交（不带参数时交互搜索选择）
 
 选项:
   -AppName <Publisher.Name>  应用名（也是文件名）
@@ -253,6 +259,136 @@ function Invoke-SubmitCommand {
     if ($ok) { exit 0 } else { exit 1 }
 }
 
+function Show-BucketAppTable {
+    param([object[]]$Apps)
+    if ($Apps.Count -eq 0) {
+        Write-WarnMsg '没有匹配的应用。'
+        return
+    }
+    $width = [Math]::Max(4, (($Apps | ForEach-Object { $_.Name.Length } | Measure-Object -Maximum).Maximum))
+    Write-Host ''
+    Write-Host ("{0}  {1}  {2}  {3}  {4}" -f '#'.PadLeft(3), '应用'.PadRight($width), '版本'.PadRight(14), '来源'.PadRight(7), '说明') -ForegroundColor Cyan
+    Write-Host ('-' * 60) -ForegroundColor DarkGray
+    for ($i = 0; $i -lt $Apps.Count; $i++) {
+        $app = $Apps[$i]
+        $desc = $app.Description
+        if ($desc.Length -gt 60) { $desc = $desc.Substring(0, 57) + '...' }
+        Write-Host ("{0}  {1}  {2}  {3}  {4}" -f ($i + 1).ToString().PadLeft(3), $app.Name.PadRight($width), $app.Version.PadRight(14), $app.Source.PadRight(7), $desc)
+    }
+}
+
+function Invoke-DeleteCommand {
+    param(
+        [string[]]$Targets,
+        [switch]$FromMenu
+    )
+    $apps = Get-BucketApps
+    if ($apps.Count -eq 0) {
+        Write-WarnMsg 'bucket/ 下没有 manifest。'
+        return $false
+    }
+
+    $selected = [System.Collections.Generic.List[object]]::new()
+    if ($Targets -and $Targets.Count -gt 0) {
+        foreach ($t in $Targets) {
+            foreach ($part in ($t -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+                $num = 0
+                if ([int]::TryParse($part, [ref]$num) -and $num -ge 1 -and $num -le $apps.Count) {
+                    $selected.Add($apps[$num - 1])
+                    continue
+                }
+                $match = @($apps | Where-Object { $_.Name -ieq $part })
+                if ($match.Count -eq 0) { $match = @($apps | Where-Object { $_.Name -like $part }) }
+                if ($match.Count -eq 0) {
+                    Write-WarnMsg "未找到应用: $part"
+                    continue
+                }
+                foreach ($m in $match) { if (-not ($selected | Where-Object { $_.Name -eq $m.Name })) { $selected.Add($m) } }
+            }
+        }
+        if ($selected.Count -eq 0) {
+            Write-WarnMsg '没有选中任何应用。'
+            return $false
+        }
+    }
+    else {
+        $query = ''
+        $filtered = $apps
+        while ($true) {
+            if ($query) {
+                $filtered = Find-BucketApps -Apps $apps -Query $query
+                Write-Info "搜索: $query（匹配 $($filtered.Count) 个）"
+            }
+            else {
+                $filtered = $apps
+                Write-Info "共 $($apps.Count) 个应用"
+            }
+            Show-BucketAppTable -Apps $filtered
+            Write-Host ''
+            Write-Host '输入编号删除（多个用逗号分隔），输入文字搜索，输入 * 清除搜索，直接回车返回。' -ForegroundColor DarkGray
+            $input = Read-Host '选择'
+            if ($null -eq $input) { return $false }
+            $input = $input.Trim()
+            if ($input -eq '') { return $false }
+            if ($input -eq '*') { $query = ''; continue }
+            $nums = @($input -split '[,，\s]+' | Where-Object { $_ })
+            $allNumeric = $nums.Count -gt 0 -and (@($nums | Where-Object { $_ -notmatch '^\d+$' }).Count -eq 0)
+            if ($allNumeric) {
+                foreach ($n in $nums) {
+                    $idx = [int]$n
+                    if ($idx -lt 1 -or $idx -gt $filtered.Count) {
+                        Write-WarnMsg "编号超出范围: $n"
+                        continue
+                    }
+                    $app = $filtered[$idx - 1]
+                    if (-not ($selected | Where-Object { $_.Name -eq $app.Name })) { $selected.Add($app) }
+                }
+                if ($selected.Count -gt 0) { break }
+                continue
+            }
+            $query = $input
+        }
+    }
+
+    Write-Title '将要删除'
+    foreach ($app in $selected) {
+        Write-Host ("  {0}  ({1})  {2}" -f $app.Name, $app.Version, $app.RelativePath)
+    }
+    if (-not $script:AutoYes) {
+        if (-not (Read-Confirm -Prompt "确认删除以上 $($selected.Count) 个应用并提交？" -Default $false)) {
+            Write-Info '已取消。'
+            return $false
+        }
+    }
+
+    if ($script:IsDryRun) {
+        $ok = Invoke-SubmitDelete -RelativePaths @($selected | ForEach-Object { $_.FullPath }) -Mode $Mode -DryRun
+        return [bool]$ok
+    }
+
+    foreach ($app in $selected) {
+        if (Test-Path -LiteralPath $app.FullPath) {
+            Remove-Item -LiteralPath $app.FullPath -Force
+            Write-Ok "已删除文件: $($app.RelativePath)"
+        }
+        Remove-EmptyParentDirectories -Path $app.FullPath
+    }
+    if ($NoSubmit) {
+        Write-Info '已跳过提交（-NoSubmit）。'
+        return $true
+    }
+    $ok = Invoke-SubmitDelete -RelativePaths @($selected | ForEach-Object { $_.FullPath }) -Mode $Mode
+    return [bool]$ok
+}
+
+function Invoke-AppListCommand {
+    param([string]$Query = '')
+    $apps = Get-BucketApps
+    $filtered = Find-BucketApps -Apps $apps -Query $Query
+    Show-BucketAppTable -Apps $filtered
+    Write-Info "共 $($apps.Count) 个应用，匹配 $($filtered.Count) 个。"
+}
+
 function Invoke-InteractiveMenu {
     while ($true) {
         Write-Host ''
@@ -262,9 +398,11 @@ function Invoke-InteractiveMenu {
         Write-Host '  3. 登录 / 刷新 GitHub 授权'
         Write-Host '  4. 校验已有 manifest'
         Write-Host '  5. 提交已有 manifest（推送或 PR）'
+        Write-Host '  6. 查看 / 搜索 / 删除应用'
         Write-Host '  0. 退出'
         Write-Host '================================================' -ForegroundColor Cyan
         $choice = Read-Host '请选择'
+        if ($null -eq $choice) { return }
         switch ($choice.Trim()) {
             '1' {
                 $repo = Read-Input -Prompt 'GitHub 仓库 (owner/repo 或 URL)' -Default ''
@@ -302,6 +440,9 @@ function Invoke-InteractiveMenu {
                     }
                     catch { Write-ErrorMsg $_.Exception.Message }
                 }
+            }
+            '6' {
+                try { Invoke-DeleteCommand -FromMenu | Out-Null } catch { Write-ErrorMsg $_.Exception.Message }
             }
             '0' { return }
             default { Write-WarnMsg '无效选项' }
@@ -348,6 +489,23 @@ try {
         'submit' {
             if (-not $Target) { throw '请提供 manifest 文件路径' }
             Invoke-SubmitCommand -ManifestPath $Target
+        }
+        'list' {
+            $query = if ($Target) { $Target } else { '' }
+            if ($Rest) { $query = (@($Target) + @($Rest) | Where-Object { $_ }) -join ' ' }
+            Invoke-AppListCommand -Query $query
+        }
+        'remove' {
+            $targets = @()
+            if ($Target) { $targets += $Target }
+            if ($Rest) { $targets += $Rest }
+            if ($targets.Count -eq 0) {
+                $ok = Invoke-DeleteCommand
+            }
+            else {
+                $ok = Invoke-DeleteCommand -Targets $targets
+            }
+            if (-not $ok) { exit 1 }
         }
         default {
             Write-ErrorMsg "未知命令: $Command"

@@ -53,7 +53,7 @@ jobs:
         shell: pwsh
         run: |
           pwsh -NoProfile -File .\script\update-readme.ps1
-          git add -- README.md
+          git add -- README.md APPS.md
           if (-not (git diff --cached --quiet)) {
             git commit -m 'README: update app list'
           }
