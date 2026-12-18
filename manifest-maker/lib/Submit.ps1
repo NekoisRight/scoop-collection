@@ -260,9 +260,21 @@ function Invoke-SubmitManifest {
     $identity = Ensure-GitIdentity -RepoRoot $RepoRoot
     Write-Info "Git 提交身份: $($identity.Name) <$($identity.Email)>"
 
+    $readmeChanged = $false
+    if (-not $DryRun -and -not $NoCommit) {
+        $readmeBefore = Invoke-Git -Arguments @('status', '--porcelain', '--', 'README.md') -WorkingDirectory $RepoRoot -AllowFail
+        $readmeCleanBefore = -not $readmeBefore.Output
+        if (Update-ReadmeAppList) {
+            $readmeChanged = $readmeCleanBefore
+            if (-not $readmeCleanBefore) {
+                Write-WarnMsg 'README.md 已有未提交改动，应用列表已更新但不会包含在本次提交中。'
+            }
+        }
+    }
+
     $status = Invoke-Git -Arguments @('status', '--porcelain') -WorkingDirectory $RepoRoot
     if ($status.Output) {
-        $dirty = @($status.Output -split "`n" | Where-Object { $_ -and ($_ -notmatch '^\?\? ') })
+        $dirty = @($status.Output -split "`n" | Where-Object { $_ -and ($_ -notmatch '^\?\? ') -and ($_ -notmatch '^\s*\S+\s+README\.md$') })
         if ($dirty.Count -gt 0) {
             Write-WarnMsg '仓库存在未提交的改动：'
             $dirty | ForEach-Object { Write-Info "  $_" }
@@ -327,6 +339,12 @@ function Invoke-SubmitManifest {
     }
 
     Invoke-Git -Arguments @('-c', 'core.safecrlf=false', 'add', '--', $relPath) -WorkingDirectory $RepoRoot | Out-Null
+    $commitPaths = @($relPath)
+    if ($readmeChanged) {
+        $readmeRel = 'README.md'
+        Invoke-Git -Arguments @('-c', 'core.safecrlf=false', 'add', '--', $readmeRel) -WorkingDirectory $RepoRoot | Out-Null
+        $commitPaths += $readmeRel
+    }
     $staged = Invoke-Git -Arguments @('diff', '--cached', '--name-only') -WorkingDirectory $RepoRoot
     if (-not $staged.Output) {
         Write-WarnMsg '没有可提交的改动。'
@@ -341,7 +359,7 @@ function Invoke-SubmitManifest {
         "- Source: $Source"
     )
     $body = $bodyLines -join "`n"
-    $commitArgs = @('-c', 'core.safecrlf=false', 'commit', '-m', $commitMsg, '-m', ($body + "`n`nCo-Authored-By: Claude Code <noreply@anthropic.com>"), '--', $relPath)
+    $commitArgs = @('-c', 'core.safecrlf=false', 'commit', '-m', $commitMsg, '-m', ($body + "`n`nCo-Authored-By: Claude Code <noreply@anthropic.com>"), '--') + $commitPaths
     $commit = Invoke-Git -Arguments $commitArgs -WorkingDirectory $RepoRoot
     Write-Ok "已提交: $commitMsg"
 

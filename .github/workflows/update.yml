@@ -49,6 +49,15 @@ jobs:
           git config core.autocrlf false
           pwsh -NoProfile -File .\bin\checkver.ps1 -Update -Commit
 
+      - name: Update README app list
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File .\script\update-readme.ps1
+          git add -- README.md
+          if (-not (git diff --cached --quiet)) {
+            git commit -m 'README: update app list'
+          }
+
       - name: Push changes
         shell: pwsh
         run: git push

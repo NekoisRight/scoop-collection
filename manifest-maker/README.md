@@ -174,7 +174,7 @@ pwsh -File .\manifest-maker\manifest-maker.ps1 submit <manifest文件> [选项]
 1. 校验 JSON 与必填字段
 2. 调用仓库自带 `bin/checkver.ps1` 做只读校验（winget 校验产生的 `_.json` 已被 `.gitignore` 忽略）
 3. 同步远端分支（如落后则 `git pull --ff-only`）
-4. 只暂存本次生成的 manifest 文件，不会带入其他未提交改动
+4. 只暂存本次生成的 manifest 文件（不会带入其他未提交改动）；同时自动运行 `script/update-readme.ps1` 更新根 README 的应用列表，如列表有变化会一并提交
 
 ### 其他人如何参与贡献
 

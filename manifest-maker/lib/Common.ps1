@@ -461,6 +461,25 @@ function Get-PwshPath {
     return $null
 }
 
+function Update-ReadmeAppList {
+    $script = Join-Path $script:RepoRoot 'script\update-readme.ps1'
+    if (-not (Test-Path -LiteralPath $script)) { return $false }
+    $pwsh = Get-PwshPath
+    if (-not $pwsh) { return $false }
+    $readme = Join-Path $script:RepoRoot 'README.md'
+    $before = if (Test-Path -LiteralPath $readme) { Get-FileSha256 $readme } else { '' }
+    try {
+        $out = & $pwsh -NoProfile -File $script 2>&1 | Out-String
+        if ($out.Trim()) { Write-Info $out.Trim() }
+    }
+    catch {
+        Write-WarnMsg "README 应用列表更新失败: $($_.Exception.Message)"
+        return $false
+    }
+    $after = if (Test-Path -LiteralPath $readme) { Get-FileSha256 $readme } else { '' }
+    return ($before -ne $after)
+}
+
 function Get-ScoopPath {
     $cmd = Get-Command scoop -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
