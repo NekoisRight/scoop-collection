@@ -1,0 +1,54 @@
+name: Update manifests
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  checkver:
+    runs-on: windows-latest
+    env:
+      # The repository uses SHA-256 object format; make actions/checkout's `git init` use it too.
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: 'init.defaultObjectFormat'
+      GIT_CONFIG_VALUE_0: 'sha256'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Install Scoop
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
+          irm get.scoop.sh | iex
+          $shims = Join-Path $env:USERPROFILE 'scoop\shims'
+          $env:Path = "$shims;$env:Path"
+          $shims | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          scoop --version
+
+      - name: Install helper module for winget checkver
+        shell: pwsh
+        run: scoop install main/powershell-yaml
+
+      - name: Run checkver
+        shell: pwsh
+        env:
+          TOKEN_POOL: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $scoopRoot = Split-Path (Split-Path (Split-Path (scoop prefix scoop) -Parent) -Parent) -Parent
+          $env:PSModulePath = (Join-Path $scoopRoot 'modules') + ';' + $env:PSModulePath
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config core.autocrlf false
+          pwsh -NoProfile -File .\bin\checkver.ps1 -Update -Commit
+
+      - name: Push changes
+        shell: pwsh
+        run: git push

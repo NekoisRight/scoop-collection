@@ -1,0 +1,82 @@
+{
+    "version": "33.4.2",
+    "description": "适用于任何 shell 的提示主题引擎 | A prompt theme engine for any shell",
+    "homepage": "https://ohmyposh.dev",
+    "license": {
+        "identifier": "MIT"
+    },
+    "notes_cn": "请参考 'https://ohmyposh.dev/docs/installation/prompt' 进行 shell 特定的配置。",
+    "notes": "Refer to 'https://ohmyposh.dev/docs/installation/prompt' for shell specific configurations.",
+    "architecture": {
+        "64bit": {
+            "url": [
+                "https://github.com/JanDeDobbeleer/oh-my-posh/releases/download/v33.4.2/themes.zip",
+                "https://github.com/JanDeDobbeleer/oh-my-posh/releases/download/v33.4.2/posh-windows-amd64.exe#/oh-my-posh.exe"
+            ],
+            "hash": [
+                "b58d9d516481ee65d63e9b62eff04447a519c2a9866bb4f331bb544057495659",
+                "7b1b5ad40df59c2fe39eb87edb44b335f5d006634d521ad02d17886f585c4aa4"
+            ]
+        },
+        "arm64": {
+            "url": [
+                "https://github.com/JanDeDobbeleer/oh-my-posh/releases/download/v33.4.2/themes.zip",
+                "https://github.com/JanDeDobbeleer/oh-my-posh/releases/download/v33.4.2/posh-windows-arm64.exe#/oh-my-posh.exe"
+            ],
+            "hash": [
+                "b58d9d516481ee65d63e9b62eff04447a519c2a9866bb4f331bb544057495659",
+                "dab388f1832bae1d0eb3d0d67a609ffa12e6125bd847f464dc16c5e66eefa70b"
+            ]
+        }
+    },
+    "extract_to": [
+        "app\\themes",
+        "app"
+    ],
+    "env_set": {
+        "POSH_THEMES_PATH": "$dir\\app\\themes"
+    },
+    "bin": "app\\oh-my-posh.exe",
+    "pre_install": [
+        "if (!$bucket) { $bucket = 'collection' }",
+        ". $bucketsdir\\$bucket\\util\\_.ps1",
+        "A-Start-Install"
+    ],
+    "post_install": [
+        "if (!$bucket) { $bucket = 'collection' }",
+        ". $bucketsdir\\$bucket\\util\\_.ps1",
+        "A-Complete-Install"
+    ],
+    "pre_uninstall": [
+        "if (!$bucket) { $bucket = 'collection' }",
+        ". $bucketsdir\\$bucket\\util\\_.ps1",
+        "A-Start-Uninstall",
+        "A-Stop-Process"
+    ],
+    "post_uninstall": [
+        "if (!$bucket) { $bucket = 'collection' }",
+        ". $bucketsdir\\$bucket\\util\\_.ps1",
+        "A-Complete-Uninstall"
+    ],
+    "checkver": {
+        "github": {
+            "channel": "latest"
+        }
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": [
+                    "https://github.com/JanDeDobbeleer/oh-my-posh/releases/download/v$version/themes.zip",
+                    "https://github.com/JanDeDobbeleer/oh-my-posh/releases/download/v$version/posh-windows-amd64.exe#/oh-my-posh.exe"
+                ]
+            },
+            "arm64": {
+                "url": [
+                    "https://github.com/JanDeDobbeleer/oh-my-posh/releases/download/v$version/themes.zip",
+                    "https://github.com/JanDeDobbeleer/oh-my-posh/releases/download/v$version/posh-windows-arm64.exe#/oh-my-posh.exe"
+                ]
+            }
+        }
+    }
+}

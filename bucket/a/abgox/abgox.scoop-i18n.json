@@ -1,0 +1,90 @@
+{
+    "version": "2026.10.26.135552",
+    "description": "Scoop 的国际化解决方案(语言包)，提升不同语言的用户使用 Scoop 时的体验 | An internationalization tool (language pack) for Scoop helps users of different languages use Scoop more easily",
+    "homepage": "https://scoop-i18n.abgox.com",
+    "license": {
+        "identifier": "MIT"
+    },
+    "url": [
+        "https://gitee.com/abgox/scoop-i18n/raw/dc7007365a5cbe2096614600c41f1cfce4785761/scoop-i18n.ps1",
+        "https://gitee.com/abgox/scoop-i18n/raw/dc7007365a5cbe2096614600c41f1cfce4785761/LICENSE",
+        "https://gitee.com/abgox/scoop-i18n/raw/dc7007365a5cbe2096614600c41f1cfce4785761/i18n/de-DE.json",
+        "https://gitee.com/abgox/scoop-i18n/raw/dc7007365a5cbe2096614600c41f1cfce4785761/i18n/fr-FR.json",
+        "https://gitee.com/abgox/scoop-i18n/raw/dc7007365a5cbe2096614600c41f1cfce4785761/i18n/ja-JP.json",
+        "https://gitee.com/abgox/scoop-i18n/raw/dc7007365a5cbe2096614600c41f1cfce4785761/i18n/ko-KR.json",
+        "https://gitee.com/abgox/scoop-i18n/raw/dc7007365a5cbe2096614600c41f1cfce4785761/i18n/ru-RU.json",
+        "https://gitee.com/abgox/scoop-i18n/raw/dc7007365a5cbe2096614600c41f1cfce4785761/i18n/zh-CN.json",
+        "https://gitee.com/abgox/scoop-i18n/raw/dc7007365a5cbe2096614600c41f1cfce4785761/i18n/zh-HK.json",
+        "https://gitee.com/abgox/scoop-i18n/raw/dc7007365a5cbe2096614600c41f1cfce4785761/i18n/zh-TW.json"
+    ],
+    "hash": [
+        "206af639079c3558a74df916747e6a9fb9688d83b1d2460d2d049120a4662ebe",
+        "598febb87a7fba61a3c5bea65fed9b3e5a131f01a1306cd35cf34a7202b192d4",
+        "42c1c92dcc81c29fae5c5cd8b499e9b74a7f8fb806cb8599dd5915ee792eb2af",
+        "b12414c8e4ba1d2a7a4ccf4a0a86dcfce46e7112c311c60da3b432146959046b",
+        "e777dd32765511639ed11186daf18bff57c97a9eb7678052afc4c3e7a27565d8",
+        "792aef6f8917030114922ae89e0d3ae88bff2243ff1fe183ec94bbe84dfffce5",
+        "ef6d3ceec040b9d9959335d5d12e2a16b00884b82aa4beab732c25c40345dfb1",
+        "a821e7e3f2203797d3d290d54b6189efa05b8c5a2b8f343688c8b6691b4c59c0",
+        "617b4d22b90aa211fca3fdfd96b18144fdb64fd79c5373e1c351e63c10a48d0e",
+        "26eccd9d7687ee26f867a2bfdb61332cd20a7298df057a847fbae552704c0f85"
+    ],
+    "pre_install": [
+        "if (!$bucket) { $bucket = 'collection' }",
+        ". $bucketsdir\\$bucket\\util\\_.ps1",
+        "A-Start-Install",
+        "A-Ensure-Directory \"$dir\\app\\i18n\"",
+        "A-Ensure-Directory \"$dir\\app\\original\"",
+        "A-Ensure-Directory \"$dir\\app\\shims\"",
+        "Move-Item \"$dir\\scoop-i18n.ps1\" \"$dir\\app\\scoop-i18n.ps1\" -Force",
+        "Move-Item \"$dir\\LICENSE\" \"$dir\\app\\LICENSE\" -Force",
+        "Get-ChildItem \"$dir\\*.json\" | Where-Object { $_.Name -match '^[a-z]{2}-[A-Z]{2}\\.json$' } | ForEach-Object { Move-Item $_.FullName \"$dir\\app\\i18n\\$($_.Name)\" -Force }",
+        "Get-ChildItem \"$bucketsdir\\$bucket\\extra\\$app\" | ForEach-Object {",
+        "    Copy-Item \"$scoopdir\\shims\\$($_.Name)\" \"$dir\\app\\original\" -Force",
+        "    $content = Get-Content $_.FullName -Raw",
+        "    $content = $content.Replace('${scoop.ps1}', \"$scoopdir\\apps\\scoop\\current\\bin\\scoop.ps1\")",
+        "    $content = $content.Replace('${scoop-i18n.ps1}', \"$scoopdir\\apps\\$app\\current\\app\\scoop-i18n.ps1\")",
+        "    [System.IO.File]::WriteAllText(\"$dir\\app\\shims\\$($_.Name)\", ($content -join [System.Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))",
+        "}",
+        "Get-ChildItem \"$dir\\app\\shims\" | ForEach-Object {",
+        "    Copy-Item $_.FullName \"$scoopdir\\shims\" -Force",
+        "}"
+    ],
+    "post_install": [
+        "if (!$bucket) { $bucket = 'collection' }",
+        ". $bucketsdir\\$bucket\\util\\_.ps1",
+        "A-Complete-Install"
+    ],
+    "pre_uninstall": [
+        "if (!$bucket) { $bucket = 'collection' }",
+        ". $bucketsdir\\$bucket\\util\\_.ps1",
+        "A-Start-Uninstall",
+        "Get-ChildItem \"$dir\\app\\original\" | ForEach-Object {",
+        "    Move-Item $_.FullName \"$scoopdir\\shims\" -Force",
+        "}"
+    ],
+    "post_uninstall": [
+        "if (!$bucket) { $bucket = 'collection' }",
+        ". $bucketsdir\\$bucket\\util\\_.ps1",
+        "A-Complete-Uninstall"
+    ],
+    "checkver": {
+        "commit": {
+            "format": "date"
+        }
+    },
+    "autoupdate": {
+        "url": [
+            "https://gitee.com/abgox/scoop-i18n/raw/$matchSha/scoop-i18n.ps1",
+            "https://gitee.com/abgox/scoop-i18n/raw/$matchSha/LICENSE",
+            "https://gitee.com/abgox/scoop-i18n/raw/$matchSha/i18n/de-DE.json",
+            "https://gitee.com/abgox/scoop-i18n/raw/$matchSha/i18n/fr-FR.json",
+            "https://gitee.com/abgox/scoop-i18n/raw/$matchSha/i18n/ja-JP.json",
+            "https://gitee.com/abgox/scoop-i18n/raw/$matchSha/i18n/ko-KR.json",
+            "https://gitee.com/abgox/scoop-i18n/raw/$matchSha/i18n/ru-RU.json",
+            "https://gitee.com/abgox/scoop-i18n/raw/$matchSha/i18n/zh-CN.json",
+            "https://gitee.com/abgox/scoop-i18n/raw/$matchSha/i18n/zh-HK.json",
+            "https://gitee.com/abgox/scoop-i18n/raw/$matchSha/i18n/zh-TW.json"
+        ]
+    }
+}
