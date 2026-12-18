@@ -31,3 +31,30 @@ scoop update
 # 更新已安装的应用
 scoop update *
 ```
+
+## 添加 / 更新应用（manifest-maker）
+
+本仓库附带一个清单生成工具 [`manifest-maker`](manifest-maker/README.md)，可以根据 GitHub Release 或 winget 自动生成符合本仓库规则的 Scoop manifest，并支持校验、提交、推送和发起 Pull Request。
+
+```powershell
+# 交互式菜单（选择 GitHub 或 winget 来源）
+.\manifest-maker\manifest-maker.cmd
+
+# 或直接指定来源
+.\manifest-maker\manifest-maker.cmd github <owner/repo>
+.\manifest-maker\manifest-maker.cmd winget <PackageIdentifier>
+
+# 登录 GitHub（首次使用或需要刷新授权时）
+.\manifest-maker\manifest-maker.cmd login
+```
+
+- 详细用法、选项与生成规则见 [manifest-maker/README.md](manifest-maker/README.md)
+- 需要 PowerShell 7、Scoop、Git、GitHub CLI（`gh`）；winget 来源还需要 `powershell-yaml` 模块
+- 维护者可直接推送；其他贡献者使用 `-Mode pr` 会自动 Fork 并创建 Pull Request，欢迎一起补充和维护应用清单
+
+## 贡献
+
+1. Fork 本仓库并克隆到本地
+2. 使用 `manifest-maker` 生成并校验 manifest（或手动编写）
+3. 提交 Pull Request 到 `main` 分支，说明应用名称、版本与来源
+4. 合并后，仓库的 GitHub Actions 会定时检查并自动更新清单版本

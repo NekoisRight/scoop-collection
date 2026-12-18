@@ -1,0 +1,468 @@
+# Common helpers for manifest-maker
+
+$script:AppDir = Split-Path -Parent $PSScriptRoot
+$script:RepoRoot = Split-Path -Parent $script:AppDir
+$script:AutoYes = $false
+$script:IsDryRun = $false
+$script:CachedGitHubToken = $null
+$script:GitHubTokenLoaded = $false
+
+function Write-Title {
+    param([string]$Text)
+    Write-Host ''
+    Write-Host "== $Text ==" -ForegroundColor Cyan
+}
+
+function Write-Step {
+    param([string]$Text)
+    Write-Host "-> $Text" -ForegroundColor Cyan
+}
+
+function Write-Info {
+    param([string]$Text)
+    Write-Host $Text -ForegroundColor Gray
+}
+
+function Write-Ok {
+    param([string]$Text)
+    Write-Host "[OK] $Text" -ForegroundColor Green
+}
+
+function Write-WarnMsg {
+    param([string]$Text)
+    Write-Host "[!] $Text" -ForegroundColor Yellow
+}
+
+function Write-ErrorMsg {
+    param([string]$Text)
+    Write-Host "[x] $Text" -ForegroundColor Red
+}
+
+function Format-Size {
+    param([long]$Bytes)
+    if ($Bytes -ge 1GB) { return '{0:N2} GB' -f ($Bytes / 1GB) }
+    if ($Bytes -ge 1MB) { return '{0:N1} MB' -f ($Bytes / 1MB) }
+    if ($Bytes -ge 1KB) { return '{0:N1} KB' -f ($Bytes / 1KB) }
+    return "$Bytes B"
+}
+
+function Read-Input {
+    param(
+        [string]$Prompt,
+        [string]$Default = '',
+        [switch]$AllowEmpty
+    )
+    if ($script:AutoYes) { return $Default }
+    while ($true) {
+        $suffix = if ($Default -ne '') { " [$Default]" } else { '' }
+        $v = Read-Host "$Prompt$suffix"
+        if ($null -eq $v) { $v = '' }
+        $v = $v.Trim()
+        if ($v -eq '') { $v = $Default }
+        if ($v -ne '' -or $AllowEmpty -or $Default -ne '') { return $v }
+        Write-WarnMsg '输入不能为空，请重试。'
+    }
+}
+
+function Read-Choice {
+    param(
+        [string]$Prompt,
+        [string[]]$Choices,
+        [string]$Default = ''
+    )
+    if ($script:AutoYes) { return $Default }
+    while ($true) {
+        $d = if ($Default -ne '') { " [$Default]" } else { '' }
+        $v = Read-Host "$Prompt ($($Choices -join '/'))$d"
+        if ([string]::IsNullOrWhiteSpace($v)) { $v = $Default }
+        $v = $v.Trim()
+        if ($Choices -contains $v) { return $v }
+        Write-WarnMsg "无效选项: $v"
+    }
+}
+
+function Read-Confirm {
+    param(
+        [string]$Prompt,
+        [bool]$Default = $false
+    )
+    if ($script:AutoYes) { return $Default }
+    $d = if ($Default) { 'Y/n' } else { 'y/N' }
+    while ($true) {
+        $v = Read-Host "$Prompt [$d]"
+        if ([string]::IsNullOrWhiteSpace($v)) { return $Default }
+        switch -Regex ($v.Trim()) {
+            '^(y|yes)$' { return $true }
+            '^(n|no)$' { return $false }
+        }
+        Write-WarnMsg '请输入 y 或 n。'
+    }
+}
+
+function ConvertTo-JsonString {
+    param([string]$Value)
+    $enc = [System.Text.Encodings.Web.JavaScriptEncoder]::UnsafeRelaxedJsonEscaping
+    $encoded = [System.Text.Json.JsonEncodedText]::Encode($Value, $enc).ToString()
+    return '"' + $encoded + '"'
+}
+
+function ConvertTo-ManifestJson {
+    param(
+        $Value,
+        [int]$Level = 0
+    )
+    $indent = '    ' * $Level
+    $childIndent = '    ' * ($Level + 1)
+    if ($null -eq $Value) { return 'null' }
+    if ($Value -is [string]) { return ConvertTo-JsonString $Value }
+    if ($Value -is [bool]) { if ($Value) { return 'true' } else { return 'false' } }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal]) {
+        return [Convert]::ToString($Value, [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    if ($Value -is [System.Collections.IDictionary]) {
+        if ($Value.Count -eq 0) { return '{}' }
+        $parts = [System.Collections.Generic.List[string]]::new()
+        foreach ($key in $Value.Keys) {
+            $keyJson = ConvertTo-JsonString ([string]$key)
+            $valJson = ConvertTo-ManifestJson -Value $Value[$key] -Level ($Level + 1)
+            $parts.Add("${childIndent}${keyJson}: ${valJson}")
+        }
+        return "{`n" + ($parts -join ",`n") + "`n${indent}}"
+    }
+    if ($Value -is [System.Collections.IEnumerable]) {
+        $items = @($Value)
+        if ($items.Count -eq 0) { return '[]' }
+        $parts = [System.Collections.Generic.List[string]]::new()
+        foreach ($item in $items) {
+            $valJson = ConvertTo-ManifestJson -Value $item -Level ($Level + 1)
+            $parts.Add("${childIndent}${valJson}")
+        }
+        return "[`n" + ($parts -join ",`n") + "`n${indent}]"
+    }
+    return ($Value | ConvertTo-Json -Compress -Depth 100)
+}
+
+function Write-ManifestFile {
+    param(
+        [string]$Path,
+        $Manifest
+    )
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    $json = (ConvertTo-ManifestJson -Value $Manifest -Level 0) + "`n"
+    [System.IO.File]::WriteAllText($Path, $json, [System.Text.UTF8Encoding]::new($false))
+}
+
+function Get-BucketRelativePath {
+    param(
+        [string]$Publisher,
+        [string]$AppName
+    )
+    $first = $AppName.Substring(0, 1).ToLowerInvariant()
+    if ($first -notmatch '^[a-z0-9]$') { $first = '#' }
+    return "bucket/$first/$Publisher/$AppName.json"
+}
+
+function Get-ManifestFullPath {
+    param(
+        [string]$Root,
+        [string]$Publisher,
+        [string]$AppName
+    )
+    $rel = Get-BucketRelativePath -Publisher $Publisher -AppName $AppName
+    return (Join-Path $Root ($rel -replace '/', '\'))
+}
+
+function ConvertTo-CleanVersion {
+    param([string]$Version)
+    if ([string]::IsNullOrEmpty($Version)) { return $Version }
+    return ($Version -replace '[vV](?=\d+\.)', '')
+}
+
+function ConvertTo-VersionKey {
+    param([string]$Version)
+    if ([string]::IsNullOrEmpty($Version)) { return $null }
+    $clean = ConvertTo-CleanVersion $Version
+    $m = [regex]::Match($clean, '^(\d+(?:[.\-+_]\d+)*)(.*)$')
+    if (-not $m.Success) { return $null }
+    $nums = $m.Groups[1].Value -split '[.\-+_]'
+    $suffix = $m.Groups[2].Value
+    $sb = [System.Text.StringBuilder]::new()
+    for ($i = 0; $i -lt 4; $i++) {
+        $num = 0
+        if ($i -lt $nums.Count) { [void][int]::TryParse($nums[$i], [ref]$num) }
+        [void]$sb.Append($num.ToString().PadLeft(10, '0'))
+    }
+    if ($suffix) {
+        [void]$sb.Append('~')
+        [void]$sb.Append($suffix)
+    }
+    else {
+        [void]$sb.Append([char]0xFFFF)
+    }
+    return $sb.ToString()
+}
+
+function Select-LatestVersion {
+    param([string[]]$Versions)
+    $best = $null
+    $bestKey = $null
+    foreach ($v in $Versions) {
+        if ([string]::IsNullOrWhiteSpace($v)) { continue }
+        $key = ConvertTo-VersionKey $v
+        if ($null -eq $key) { continue }
+        if ($null -eq $bestKey -or [string]::CompareOrdinal($key, $bestKey) -gt 0) {
+            $best = $v
+            $bestKey = $key
+        }
+    }
+    return $best
+}
+
+function Test-VersionString {
+    param([string]$Version)
+    if ([string]::IsNullOrWhiteSpace($Version)) { return $false }
+    return ($Version -match '^[A-Za-z0-9_.+\-]+$') -and ($Version -match '\d')
+}
+
+function ConvertTo-PascalName {
+    param([string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $Name }
+    $parts = $Name -split '[-_\s]+' | Where-Object { $_ }
+    $sb = [System.Text.StringBuilder]::new()
+    foreach ($p in $parts) {
+        if ($p.Length -gt 0) {
+            [void]$sb.Append([char]::ToUpperInvariant($p[0]))
+            if ($p.Length -gt 1) { [void]$sb.Append($p.Substring(1)) }
+        }
+    }
+    return $sb.ToString()
+}
+
+function ConvertTo-SpdxLicense {
+    param([string]$Raw)
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return 'Unknown' }
+    $s = $Raw.Trim()
+    $map = @{
+        'MIT'                     = 'MIT'
+        'MIT License'             = 'MIT'
+        'The MIT License'         = 'MIT'
+        'Apache-2.0'              = 'Apache-2.0'
+        'Apache 2.0'              = 'Apache-2.0'
+        'Apache License 2.0'      = 'Apache-2.0'
+        'Apache-2.0 License'      = 'Apache-2.0'
+        'GPL-3.0'                 = 'GPL-3.0-only'
+        'GPL-3.0-only'            = 'GPL-3.0-only'
+        'GPL-3.0-or-later'        = 'GPL-3.0-or-later'
+        'GPLv3'                   = 'GPL-3.0-only'
+        'GPL-3.0 License'         = 'GPL-3.0-only'
+        'GPL-2.0'                 = 'GPL-2.0-only'
+        'GPL-2.0-only'            = 'GPL-2.0-only'
+        'GPL-2.0-or-later'        = 'GPL-2.0-or-later'
+        'GPLv2'                   = 'GPL-2.0-only'
+        'LGPL-3.0'                = 'LGPL-3.0-only'
+        'LGPL-3.0-only'           = 'LGPL-3.0-only'
+        'LGPL-3.0-or-later'       = 'LGPL-3.0-or-later'
+        'LGPL-2.1'                = 'LGPL-2.1-only'
+        'LGPL-2.1-only'           = 'LGPL-2.1-only'
+        'LGPL-2.1-or-later'       = 'LGPL-2.1-or-later'
+        'AGPL-3.0'                = 'AGPL-3.0-only'
+        'AGPL-3.0-only'           = 'AGPL-3.0-only'
+        'AGPL-3.0-or-later'       = 'AGPL-3.0-or-later'
+        'BSD-3-Clause'            = 'BSD-3-Clause'
+        'BSD 3-Clause'            = 'BSD-3-Clause'
+        'BSD-2-Clause'            = 'BSD-2-Clause'
+        'BSD 2-Clause'            = 'BSD-2-Clause'
+        'ISC'                     = 'ISC'
+        'MPL-2.0'                 = 'MPL-2.0'
+        'Artistic-2.0'            = 'Artistic-2.0'
+        'CC-BY-4.0'               = 'CC-BY-4.0'
+        'Unlicense'               = 'Unlicense'
+        'The Unlicense'           = 'Unlicense'
+        'Public Domain'           = 'Public Domain'
+        'Freeware'                = 'Freeware'
+        'Shareware'               = 'Shareware'
+        'Proprietary'             = 'Proprietary'
+        'Commercial'              = 'Proprietary'
+        '专有软件'                = 'Proprietary'
+        'Unknown'                 = 'Unknown'
+        'NOASSERTION'             = 'Unknown'
+        'Other'                   = 'Unknown'
+    }
+    if ($map.ContainsKey($s)) { return $map[$s] }
+    if ($s -match '^[A-Za-z0-9.+\-]+$') { return $s }
+    return 'Unknown'
+}
+
+function Get-GitHubToken {
+    if ($script:GitHubTokenLoaded) { return $script:CachedGitHubToken }
+    $script:GitHubTokenLoaded = $true
+    foreach ($name in 'GH_TOKEN', 'GITHUB_TOKEN') {
+        $v = [Environment]::GetEnvironmentVariable($name)
+        if ($v) {
+            $script:CachedGitHubToken = $v
+            return $script:CachedGitHubToken
+        }
+    }
+    $gh = Get-Command gh -ErrorAction SilentlyContinue
+    if ($gh) {
+        try {
+            $out = & $gh.Source auth token 2>$null
+            if ($LASTEXITCODE -eq 0 -and $out) {
+                $script:CachedGitHubToken = (($out | Select-Object -First 1) -as [string]).Trim()
+            }
+        }
+        catch { }
+    }
+    return $script:CachedGitHubToken
+}
+
+function Invoke-HttpText {
+    param(
+        [string]$Uri,
+        [hashtable]$Headers = @{},
+        [int]$TimeoutSec = 60
+    )
+    $h = @{ 'User-Agent' = 'manifest-maker/1.0' }
+    foreach ($k in $Headers.Keys) { $h[$k] = $Headers[$k] }
+    $resp = Invoke-WebRequest -Uri $Uri -Headers $h -SkipHttpErrorCheck -TimeoutSec $TimeoutSec -MaximumRedirection 5
+    $content = $resp.Content
+    if ($content -is [byte[]]) {
+        $content = [System.Text.Encoding]::UTF8.GetString($content)
+    }
+    elseif ($content -is [array]) {
+        $content = [System.Text.Encoding]::UTF8.GetString([byte[]]$content)
+    }
+    return [pscustomobject]@{
+        StatusCode = [int]$resp.StatusCode
+        Content    = [string]$content
+    }
+}
+
+function Invoke-GitHubRest {
+    param(
+        [string]$Endpoint,
+        [switch]$Raw,
+        [switch]$AllowNotFound,
+        [switch]$NoAuth
+    )
+    if ($Endpoint -match '^https?://') {
+        $uri = $Endpoint
+    }
+    else {
+        $uri = 'https://api.github.com/' + $Endpoint.TrimStart('/')
+    }
+    $headers = @{
+        'Accept'               = if ($Raw) { 'application/vnd.github.raw' } else { 'application/vnd.github+json' }
+        'X-GitHub-Api-Version' = '2022-11-28'
+    }
+    if (-not $NoAuth) {
+        $token = Get-GitHubToken
+        if ($token) { $headers['Authorization'] = "Bearer $token" }
+    }
+    $r = Invoke-HttpText -Uri $uri -Headers $headers
+    if ($r.StatusCode -eq 404 -and $AllowNotFound) { return $null }
+    if ($r.StatusCode -lt 200 -or $r.StatusCode -ge 300) {
+        $msg = $r.Content
+        try {
+            $j = $r.Content | ConvertFrom-Json
+            if ($j.message) { $msg = $j.message }
+        }
+        catch { }
+        throw "GitHub API 请求失败 (HTTP $($r.StatusCode)): $uri`n$msg"
+    }
+    if ($Raw) { return $r.Content }
+    return ($r.Content | ConvertFrom-Json)
+}
+
+function Get-UrlPrefixBytes {
+    param(
+        [string]$Url,
+        [int]$MaxBytes = 1048576
+    )
+    $client = $null
+    try {
+        $handler = [System.Net.Http.HttpClientHandler]::new()
+        $handler.AllowAutoRedirect = $true
+        $client = [System.Net.Http.HttpClient]::new($handler)
+        $client.Timeout = [TimeSpan]::FromSeconds(30)
+        $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Url)
+        $req.Headers.Range = [System.Net.Http.Headers.RangeHeaderValue]::new(0, $MaxBytes - 1)
+        [void]$req.Headers.TryAddWithoutValidation('User-Agent', 'manifest-maker/1.0')
+        $resp = $client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+        if (-not $resp.IsSuccessStatusCode) { return $null }
+        $stream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+        $ms = [System.IO.MemoryStream]::new()
+        $buffer = [byte[]]::new(65536)
+        $total = 0
+        while ($total -lt $MaxBytes) {
+            $read = $stream.Read($buffer, 0, [Math]::Min($buffer.Length, $MaxBytes - $total))
+            if ($read -le 0) { break }
+            $ms.Write($buffer, 0, $read)
+            $total += $read
+        }
+        $stream.Dispose()
+        return , $ms.ToArray()
+    }
+    catch {
+        return $null
+    }
+    finally {
+        if ($client) { $client.Dispose() }
+    }
+}
+
+function Get-RemoteFileName {
+    param([string]$Url)
+    $u = $Url
+    $hashIdx = $u.IndexOf('#')
+    if ($hashIdx -ge 0) { $u = $u.Substring(0, $hashIdx) }
+    $qIdx = $u.IndexOf('?')
+    if ($qIdx -ge 0) { $u = $u.Substring(0, $qIdx) }
+    $u = $u.TrimEnd('/')
+    $leaf = $u.Substring($u.LastIndexOf('/') + 1)
+    try { $leaf = [uri]::UnescapeDataString($leaf) } catch { }
+    return $leaf
+}
+
+function Get-LocalFileName {
+    param([string]$Url)
+    if ($Url -match '#/(.+)$') {
+        $frag = $Matches[1]
+        if ($frag -match '/') { return $frag.Substring($frag.LastIndexOf('/') + 1) }
+        return $frag
+    }
+    return Get-RemoteFileName $Url
+}
+
+function Get-FileSha256 {
+    param([string]$Path)
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Invoke-AssetDownload {
+    param(
+        [string]$Url,
+        [string]$OutFile
+    )
+    $headers = @{ 'User-Agent' = 'manifest-maker/1.0' }
+    $token = Get-GitHubToken
+    if ($token -and $Url -like 'https://api.github.com/*') { $headers['Authorization'] = "Bearer $token" }
+    Invoke-WebRequest -Uri $Url -Headers $headers -OutFile $OutFile -TimeoutSec 600 -MaximumRedirection 10
+}
+
+function Get-PwshPath {
+    $candidate = Join-Path $PSHOME 'pwsh.exe'
+    if (Test-Path -LiteralPath $candidate) { return $candidate }
+    $cmd = Get-Command pwsh -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    return $null
+}
+
+function Get-ScoopPath {
+    $cmd = Get-Command scoop -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    return $null
+}
