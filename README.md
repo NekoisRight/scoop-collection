@@ -44,9 +44,10 @@ scoop update *
 # 交互式菜单（选择 GitHub 或 winget 来源）
 .\manifest-maker\manifest-maker.cmd
 
-# 或直接指定来源
-.\manifest-maker\manifest-maker.cmd github <owner/repo>
-.\manifest-maker\manifest-maker.cmd winget <PackageIdentifier>
+# 或直接指定来源（支持一次传入多个目标批量生成/删除，合并为一次提交）
+.\manifest-maker\manifest-maker.cmd github <owner/repo>[,<owner/repo>...]
+.\manifest-maker\manifest-maker.cmd winget <PackageIdentifier>[,<PackageIdentifier>...]
+.\manifest-maker\manifest-maker.cmd remove <应用名>[,<应用名>...]
 
 # 登录 GitHub（首次使用或需要刷新授权时）
 .\manifest-maker\manifest-maker.cmd login

@@ -221,190 +221,34 @@ function Test-WorkflowFilesTouched {
     return $false
 }
 
-function Invoke-SubmitManifest {
+function Publish-PullRequest {
     param(
-        [string]$ManifestPath,
-        [string]$AppName,
-        [string]$Version,
-        [string]$Source,
-        [string]$RepoRoot = $script:RepoRoot,
-        [ValidateSet('auto', 'direct', 'pr')]
-        [string]$Mode = 'auto',
-        [switch]$DryRun,
-        [switch]$NoCommit
+        [string]$UpstreamSlug,
+        [string]$BaseBranch,
+        [string]$BranchName,
+        [string]$CommitMsg,
+        [string]$Body,
+        [string]$RepoRoot = $script:RepoRoot
     )
-    $relPath = $ManifestPath
-    $rootFull = [System.IO.Path]::GetFullPath($RepoRoot).TrimEnd('\') + '\'
-    $full = [System.IO.Path]::GetFullPath($ManifestPath)
-    if ($full.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-        $relPath = $full.Substring($rootFull.Length) -replace '\\', '/'
-    }
-    else {
-        Write-WarnMsg "清单不在当前仓库内，无法直接提交: $ManifestPath"
-        return $false
-    }
-
-    $origin = Get-OriginInfo -RepoRoot $RepoRoot
-    if (-not $origin -or -not $origin.Slug) {
-        Write-WarnMsg '当前目录不是 GitHub 仓库或未配置 origin remote，跳过提交。'
-        return $false
-    }
-    $upstreamSlug = $origin.Slug
-    $baseBranch = $origin.Branch
-
-    if (-not (Show-GitHubAuthStatus)) {
-        Write-WarnMsg '未登录 GitHub，跳过提交。可先运行 login 子命令。'
-        return $false
-    }
-    $auth = Get-GitHubAuthInfo
-    $identity = Ensure-GitIdentity -RepoRoot $RepoRoot
-    Write-Info "Git 提交身份: $($identity.Name) <$($identity.Email)>"
-
-    $readmeChanged = $false
-    if (-not $DryRun -and -not $NoCommit) {
-        $readmeBefore = Invoke-Git -Arguments @('status', '--porcelain', '--', 'README.md') -WorkingDirectory $RepoRoot -AllowFail
-        $appsBefore = Invoke-Git -Arguments @('status', '--porcelain', '--', 'APPS.md') -WorkingDirectory $RepoRoot -AllowFail
-        $readmeCleanBefore = (-not $readmeBefore.Output) -and (-not $appsBefore.Output)
-        if (Update-ReadmeAppList) {
-            $readmeChanged = $readmeCleanBefore
-            if (-not $readmeCleanBefore) {
-                Write-WarnMsg 'README.md / APPS.md 已有未提交改动，应用列表已更新但不会包含在本次提交中。'
-            }
-        }
-    }
-
-    $status = Invoke-Git -Arguments @('status', '--porcelain') -WorkingDirectory $RepoRoot
-    if ($status.Output) {
-        $dirty = @($status.Output -split "`n" | Where-Object { $_ -and ($_ -notmatch '^\?\? ') -and ($_ -notmatch '^\s*\S+\s+(README|APPS)\.md$') })
-        if ($dirty.Count -gt 0) {
-            Write-WarnMsg '仓库存在未提交的改动：'
-            $dirty | ForEach-Object { Write-Info "  $_" }
-            if (-not (Read-Confirm -Prompt '是否继续？未提交的改动不会被包含在本次提交中' -Default $true)) {
-                return $false
-            }
-        }
-    }
-
-    $existing = $false
-    $tracked = Invoke-Git -Arguments @('ls-files', '--error-unmatch', '--', $relPath) -WorkingDirectory $RepoRoot -AllowFail
-    if ($tracked.Exit -eq 0) { $existing = $true }
-
-    $commitMsg = if ($existing) { "${AppName}: update to version $Version" } else { "${AppName}: add version $Version" }
-
-    if ($DryRun) {
-        Write-Info "[DryRun] 将执行: git add $relPath && git commit -m `"$commitMsg`""
-        Write-Info "[DryRun] 目标仓库: $upstreamSlug (分支 $baseBranch)，模式: $Mode"
-        return $true
-    }
-    if ($NoCommit) {
-        Write-Info "已跳过提交。清单文件: $full"
-        return $true
-    }
-
-    $perms = Get-GitHubRepoPermissions -Slug $upstreamSlug
-    $canPush = $perms -and $perms.CanPush
-    $chosenMode = $Mode
-    if ($Mode -eq 'auto') {
-        $chosenMode = if ($canPush) { 'direct' } else { 'pr' }
-    }
-    if ($chosenMode -eq 'direct' -and -not $canPush) {
-        Write-WarnMsg "当前账号 $($auth.Login) 对 $upstreamSlug 没有写权限，改用 Fork + Pull Request 模式。"
-        $chosenMode = 'pr'
-    }
-    if ($chosenMode -eq 'pr') {
-        if (Test-WorkflowFilesTouched -Paths @($relPath)) {
-            Write-ErrorMsg 'Pull Request 模式不用于修改 .github/workflows 下的文件。'
-            return $false
-        }
-    }
-
-    $touchedWorkflow = Test-WorkflowFilesTouched -Paths @($relPath)
-    if ($touchedWorkflow -and -not $auth.HasWorkflow) {
-        Write-ErrorMsg "当前 GitHub 授权缺少 workflow scope，无法推送 $relPath。请先运行 login 刷新授权。"
-        return $false
-    }
-
-    # Sync with upstream before committing.
-    Write-Step '同步远端分支...'
-    $fetch = Invoke-Git -Arguments @('fetch', 'origin') -WorkingDirectory $RepoRoot -AllowFail
-    if ($fetch.Exit -ne 0) {
-        Write-WarnMsg "git fetch 失败，将尝试继续: $($fetch.Output)"
-    }
-    $behind = Invoke-Git -Arguments @('rev-list', '--count', "HEAD..origin/$baseBranch") -WorkingDirectory $RepoRoot -AllowFail
-    if ($behind.Exit -eq 0 -and [int]($behind.Output -replace '\D', '0') -gt 0) {
-        $pull = Invoke-Git -Arguments @('pull', '--ff-only', 'origin', $baseBranch) -WorkingDirectory $RepoRoot -AllowFail
-        if ($pull.Exit -ne 0) {
-            Write-WarnMsg "无法快进到 origin/$baseBranch，请手动处理后再提交: $($pull.Output)"
-            return $false
-        }
-    }
-
-    Invoke-Git -Arguments @('-c', 'core.safecrlf=false', 'add', '--', $relPath) -WorkingDirectory $RepoRoot | Out-Null
-    $commitPaths = @($relPath)
-    if ($readmeChanged) {
-        foreach ($docRel in 'README.md', 'APPS.md') {
-            $docFull = Join-Path $RepoRoot $docRel
-            if (-not (Test-Path -LiteralPath $docFull)) { continue }
-            $docDiff = Invoke-Git -Arguments @('status', '--porcelain', '--', $docRel) -WorkingDirectory $RepoRoot -AllowFail
-            if ($docDiff.Output) {
-                Invoke-Git -Arguments @('-c', 'core.safecrlf=false', 'add', '--', $docRel) -WorkingDirectory $RepoRoot | Out-Null
-                $commitPaths += $docRel
-            }
-        }
-    }
-    $staged = Invoke-Git -Arguments @('diff', '--cached', '--name-only') -WorkingDirectory $RepoRoot
-    if (-not $staged.Output) {
-        Write-WarnMsg '没有可提交的改动。'
-        return $true
-    }
-
-    $bodyLines = @(
-        "Automated manifest generation via manifest-maker ($Source)."
-        ''
-        "- App: $AppName"
-        "- Version: $Version"
-        "- Source: $Source"
-    )
-    $body = $bodyLines -join "`n"
-    $commitArgs = @('-c', 'core.safecrlf=false', 'commit', '-m', $commitMsg, '-m', ($body + "`n`nCo-Authored-By: Claude Code <noreply@anthropic.com>"), '--') + $commitPaths
-    $commit = Invoke-Git -Arguments $commitArgs -WorkingDirectory $RepoRoot
-    Write-Ok "已提交: $commitMsg"
-
-    if ($chosenMode -eq 'direct') {
-        Write-Step "推送至 origin/$baseBranch ..."
-        $push = Invoke-Git -Arguments @('push', 'origin', "HEAD:$baseBranch") -WorkingDirectory $RepoRoot -AllowFail
-        if ($push.Exit -ne 0) {
-            Write-ErrorMsg "推送失败: $($push.Output)"
-            Write-Info '提交已在本地完成，可稍后手动执行 git push。'
-            return $false
-        }
-        Write-Ok "已推送到 https://github.com/$upstreamSlug"
-        return $true
-    }
-
-    # Fork + PR mode
     $gh = Get-GhExe
     if (-not $gh) {
         Write-ErrorMsg 'PR 模式需要 GitHub CLI (gh)。'
         return $false
     }
+    $auth = Get-GitHubAuthInfo
+    if (-not $auth) {
+        Write-ErrorMsg '未登录 GitHub。'
+        return $false
+    }
     $login = $auth.Login
-    $forkSlug = "$login/$($upstreamSlug.Split('/')[1])"
-    $branchName = "manifest-maker/" + ($AppName -replace '[^A-Za-z0-9._\-]', '-') + "-$Version"
-    if ($branchName.Length -gt 90) { $branchName = $branchName.Substring(0, 90) }
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $branchName = "$branchName-$stamp"
-
-    $currentBranch = $origin.Branch
-    Invoke-Git -Arguments @('checkout', '-b', $branchName) -WorkingDirectory $RepoRoot | Out-Null
-
+    $forkSlug = "$login/$($UpstreamSlug.Split('/')[1])"
     Write-Step "检查 Fork: $forkSlug"
     $forkExists = $true
     $forkCheck = Invoke-Git -Arguments @('ls-remote', '--exit-code', "https://github.com/$forkSlug.git", 'HEAD') -WorkingDirectory $RepoRoot -AllowFail
     if ($forkCheck.Exit -ne 0) {
         $forkExists = $false
         Write-Step "创建 Fork: $forkSlug ..."
-        $forkOut = & $gh repo fork $upstreamSlug --clone=false --remote=false 2>&1 | Out-String
+        $forkOut = & $gh repo fork $UpstreamSlug --clone=false --remote=false 2>&1 | Out-String
         if ($LASTEXITCODE -ne 0) {
             Write-ErrorMsg "创建 Fork 失败: $($forkOut.Trim())"
             return $false
@@ -421,28 +265,27 @@ function Invoke-SubmitManifest {
         }
     }
 
-    Write-Step "推送分支到 Fork: $branchName ..."
+    Write-Step "推送分支到 Fork: $BranchName ..."
     $pushUrl = "https://github.com/$forkSlug.git"
-    $push = Invoke-Git -Arguments @('push', $pushUrl, "${branchName}:refs/heads/$branchName") -WorkingDirectory $RepoRoot -AllowFail
+    $push = Invoke-Git -Arguments @('push', $pushUrl, "${BranchName}:refs/heads/$BranchName") -WorkingDirectory $RepoRoot -AllowFail
     if ($push.Exit -ne 0) {
         Write-ErrorMsg "推送到 Fork 失败: $($push.Output)"
-        Write-Info "当前位于分支 $branchName，可修复后手动推送并创建 PR。"
+        Write-Info "当前位于分支 $BranchName，可修复后手动推送并创建 PR。"
         return $false
     }
     Write-Ok "分支已推送到 $forkSlug"
 
-    $prTitle = $commitMsg
     $prBody = @(
-        $body
+        $Body
         ''
-        "Branch: ``$branchName``"
+        "Branch: ``$BranchName``"
         ''
-        'Generated with [manifest-maker](https://github.com/' + $upstreamSlug + '/tree/' + $baseBranch + '/manifest-maker).'
+        'Generated with [manifest-maker](https://github.com/' + $UpstreamSlug + '/tree/' + $BaseBranch + '/manifest-maker).'
         ''
         '🤖 Generated with [Claude Code](https://claude.com/claude-code)'
     ) -join "`n"
     Write-Step '创建 Pull Request ...'
-    $prOut = & $gh pr create --repo $upstreamSlug --base $baseBranch --head "${login}:$branchName" --title $prTitle --body $prBody 2>&1 | Out-String
+    $prOut = & $gh pr create --repo $UpstreamSlug --base $BaseBranch --head "${login}:$BranchName" --title $CommitMsg --body $prBody 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) {
         Write-ErrorMsg "创建 PR 失败: $($prOut.Trim())"
         Write-Info "分支已推送，可访问 https://github.com/$forkSlug 手动创建 PR。"
@@ -452,13 +295,13 @@ function Invoke-SubmitManifest {
     if (-not $prUrl) { $prUrl = $prOut.Trim() }
     Write-Ok "Pull Request 已创建: $prUrl"
     # Return to the original branch for local convenience.
-    Invoke-Git -Arguments @('checkout', $currentBranch) -WorkingDirectory $RepoRoot -AllowFail | Out-Null
+    Invoke-Git -Arguments @('checkout', $BaseBranch) -WorkingDirectory $RepoRoot -AllowFail | Out-Null
     return $true
 }
 
-function Invoke-SubmitDelete {
+function Invoke-SubmitChanges {
     param(
-        [string[]]$RelativePaths,
+        [object[]]$Items,
         [string]$RepoRoot = $script:RepoRoot,
         [ValidateSet('auto', 'direct', 'pr')]
         [string]$Mode = 'auto',
@@ -466,26 +309,36 @@ function Invoke-SubmitDelete {
         [switch]$NoCommit
     )
     $rootFull = [System.IO.Path]::GetFullPath($RepoRoot).TrimEnd('\') + '\'
-    $paths = [System.Collections.Generic.List[string]]::new()
-    $names = [System.Collections.Generic.List[string]]::new()
-    foreach ($p in $RelativePaths) {
-        $full = [System.IO.Path]::GetFullPath($p)
+    $norm = [System.Collections.Generic.List[object]]::new()
+    $seen = @{}
+    foreach ($it in $Items) {
+        $rawPath = if ($it.Path) { $it.Path } elseif ($it.ManifestPath) { $it.ManifestPath } else { $it.FullPath }
+        if (-not $rawPath) { continue }
+        $full = [System.IO.Path]::GetFullPath([string]$rawPath)
         if (-not $full.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-            Write-WarnMsg "路径不在当前仓库内，无法提交: $p"
+            Write-WarnMsg "路径不在当前仓库内，无法提交: $rawPath"
             return $false
         }
         $rel = $full.Substring($rootFull.Length) -replace '\\', '/'
         if ($rel -notmatch '^bucket/.+\.json$') {
-            Write-WarnMsg "只能删除 bucket/ 下的 manifest 文件: $rel"
+            Write-WarnMsg "只能提交 bucket/ 下的 manifest 文件: $rel"
             return $false
         }
-        if (-not $paths.Contains($rel)) {
-            $paths.Add($rel)
-            $names.Add([System.IO.Path]::GetFileNameWithoutExtension($rel))
-        }
+        if ($seen.ContainsKey($rel)) { continue }
+        $seen[$rel] = $true
+        $kind = if ($it.Kind -eq 'delete') { 'delete' } else { 'upsert' }
+        $name = if ($it.AppName) { [string]$it.AppName } else { [System.IO.Path]::GetFileNameWithoutExtension($rel) }
+        $norm.Add([pscustomobject]@{
+                RelativePath = $rel
+                FullPath     = $full
+                AppName      = $name
+                Version      = [string]$it.Version
+                Source       = [string]$it.Source
+                Kind         = $kind
+            })
     }
-    if ($paths.Count -eq 0) {
-        Write-WarnMsg '没有要删除的文件。'
+    if ($norm.Count -eq 0) {
+        Write-WarnMsg '没有要提交的文件。'
         return $false
     }
 
@@ -505,6 +358,26 @@ function Invoke-SubmitDelete {
     $identity = Ensure-GitIdentity -RepoRoot $RepoRoot
     Write-Info "Git 提交身份: $($identity.Name) <$($identity.Email)>"
 
+    # Determine add / update / delete for each item.
+    $adds = [System.Collections.Generic.List[object]]::new()
+    $updates = [System.Collections.Generic.List[object]]::new()
+    $removes = [System.Collections.Generic.List[object]]::new()
+    foreach ($item in $norm) {
+        if ($item.Kind -eq 'delete') {
+            $removes.Add($item)
+            continue
+        }
+        $tracked = Invoke-Git -Arguments @('ls-files', '--error-unmatch', '--', $item.RelativePath) -WorkingDirectory $RepoRoot -AllowFail
+        if ($tracked.Exit -eq 0) {
+            $item.Kind = 'update'
+            $updates.Add($item)
+        }
+        else {
+            $item.Kind = 'add'
+            $adds.Add($item)
+        }
+    }
+
     $readmeCleanBefore = $false
     if (-not $DryRun -and -not $NoCommit) {
         $readmeBefore = Invoke-Git -Arguments @('status', '--porcelain', '--', 'README.md') -WorkingDirectory $RepoRoot -AllowFail
@@ -512,9 +385,16 @@ function Invoke-SubmitDelete {
         $readmeCleanBefore = (-not $readmeBefore.Output) -and (-not $appsBefore.Output)
     }
 
-    $status = Invoke-Git -Arguments @('status', '--porcelain') -WorkingDirectory $RepoRoot
+    $status = Invoke-Git -Arguments @('status', '--porcelain', '-uall') -WorkingDirectory $RepoRoot
     if ($status.Output -and -not $DryRun) {
-        $dirty = @($status.Output -split "`n" | Where-Object { $_ -and ($_ -notmatch '^\?\? ') -and ($_ -notmatch '^\s*\S+\s+(README|APPS)\.md$') })
+        $dirty = @()
+        foreach ($line in ($status.Output -split "`n")) {
+            if (-not $line -or $line.Length -lt 4) { continue }
+            $p = $line.Substring(3).Trim().Trim('"') -replace '\\', '/'
+            if ($p -match '^(README|APPS)\.md$') { continue }
+            if ($seen.ContainsKey($p)) { continue }
+            $dirty += $line
+        }
         if ($dirty.Count -gt 0) {
             Write-WarnMsg '仓库存在未提交的改动：'
             $dirty | ForEach-Object { Write-Info "  $_" }
@@ -524,17 +404,63 @@ function Invoke-SubmitDelete {
         }
     }
 
-    $commitMsg = if ($names.Count -eq 1) { "$($names[0]): remove" } else { "Remove $($names.Count) manifests" }
-    $bodyLines = @(
-        'Automated manifest removal via manifest-maker.'
-        ''
-        '- Removed: ' + ($names -join ', ')
-    )
-    $body = $bodyLines -join "`n"
+    # Commit message and body.
+    $commitMsg = ''
+    $body = ''
+    $isSingleUpsert = ($norm.Count -eq 1 -and $norm[0].Kind -ne 'delete')
+    $isSingleDelete = ($norm.Count -eq 1 -and $norm[0].Kind -eq 'delete')
+    if ($isSingleUpsert) {
+        $item = $norm[0]
+        $commitMsg = if ($item.Kind -eq 'update') { "$($item.AppName): update to version $($item.Version)" } else { "$($item.AppName): add version $($item.Version)" }
+        $body = @(
+            "Automated manifest generation via manifest-maker ($($item.Source))."
+            ''
+            "- App: $($item.AppName)"
+            "- Version: $($item.Version)"
+            "- Source: $($item.Source)"
+        ) -join "`n"
+    }
+    elseif ($isSingleDelete) {
+        $item = $norm[0]
+        $commitMsg = "$($item.AppName): remove"
+        $body = @(
+            'Automated manifest removal via manifest-maker.'
+            ''
+            "- Removed: $($item.AppName)"
+        ) -join "`n"
+    }
+    else {
+        $parts = @()
+        if ($adds.Count -gt 0) { $parts += "add $($adds.Count)" }
+        if ($updates.Count -gt 0) { $parts += "update $($updates.Count)" }
+        if ($removes.Count -gt 0) { $parts += "remove $($removes.Count)" }
+        if ($adds.Count -gt 0 -and $updates.Count -eq 0 -and $removes.Count -eq 0) {
+            $commitMsg = "Add $($adds.Count) manifests"
+        }
+        elseif ($updates.Count -gt 0 -and $adds.Count -eq 0 -and $removes.Count -eq 0) {
+            $commitMsg = "Update $($updates.Count) manifests"
+        }
+        elseif ($removes.Count -gt 0 -and $adds.Count -eq 0 -and $updates.Count -eq 0) {
+            $commitMsg = "Remove $($removes.Count) manifests"
+        }
+        else {
+            $commitMsg = "Update manifests ($($parts -join ', '))"
+        }
+        $bodyLines = [System.Collections.Generic.List[string]]::new()
+        $bodyLines.Add('Automated manifest update via manifest-maker.')
+        $bodyLines.Add('')
+        foreach ($item in $adds) { $bodyLines.Add("- App: $($item.AppName) $($item.Version) ($($item.Source), add)") }
+        foreach ($item in $updates) { $bodyLines.Add("- App: $($item.AppName) $($item.Version) ($($item.Source), update)") }
+        foreach ($item in $removes) { $bodyLines.Add("- Removed: $($item.AppName)") }
+        $body = $bodyLines -join "`n"
+    }
 
     if ($DryRun) {
-        foreach ($rel in $paths) { Write-Info "[DryRun] 将删除: $rel" }
-        Write-Info "[DryRun] 将执行: git rm $($paths -join ' ') && git commit -m `"$commitMsg`""
+        foreach ($item in $norm) {
+            if ($item.Kind -eq 'delete') { Write-Info "[DryRun] 将删除: $($item.RelativePath)" }
+            else { Write-Info "[DryRun] 将写入并提交: $($item.RelativePath)" }
+        }
+        Write-Info "[DryRun] 将执行: git commit -m `"$commitMsg`""
         Write-Info "[DryRun] 目标仓库: $upstreamSlug (分支 $baseBranch)，模式: $Mode"
         return $true
     }
@@ -553,6 +479,18 @@ function Invoke-SubmitDelete {
         Write-WarnMsg "当前账号 $($auth.Login) 对 $upstreamSlug 没有写权限，改用 Fork + Pull Request 模式。"
         $chosenMode = 'pr'
     }
+    $relPaths = @($norm | ForEach-Object { $_.RelativePath })
+    if ($chosenMode -eq 'pr') {
+        if (Test-WorkflowFilesTouched -Paths $relPaths) {
+            Write-ErrorMsg 'Pull Request 模式不用于修改 .github/workflows 下的文件。'
+            return $false
+        }
+    }
+    $touchedWorkflow = Test-WorkflowFilesTouched -Paths $relPaths
+    if ($touchedWorkflow -and -not $auth.HasWorkflow) {
+        Write-ErrorMsg "当前 GitHub 授权缺少 workflow scope，无法推送 $($relPaths -join ', ')。请先运行 login 刷新授权。"
+        return $false
+    }
 
     # Sync with upstream before committing.
     Write-Step '同步远端分支...'
@@ -561,7 +499,7 @@ function Invoke-SubmitDelete {
         Write-WarnMsg "git fetch 失败，将尝试继续: $($fetch.Output)"
     }
     $behind = Invoke-Git -Arguments @('rev-list', '--count', "HEAD..origin/$baseBranch") -WorkingDirectory $RepoRoot -AllowFail
-    if ($behind.Exit -eq 0 -and [int]($behind.Output -replace '\D', '0') -gt 0) {
+    if ($behind.Exit -eq 0 -and [int]($behind.Output -replace '\D', '') -gt 0) {
         $pull = Invoke-Git -Arguments @('pull', '--ff-only', 'origin', $baseBranch) -WorkingDirectory $RepoRoot -AllowFail
         if ($pull.Exit -ne 0) {
             Write-WarnMsg "无法快进到 origin/$baseBranch，请手动处理后再提交: $($pull.Output)"
@@ -569,34 +507,31 @@ function Invoke-SubmitDelete {
         }
     }
 
-    $existing = [System.Collections.Generic.List[string]]::new()
-    foreach ($rel in $paths) {
-        $tracked = Invoke-Git -Arguments @('ls-files', '--error-unmatch', '--', $rel) -WorkingDirectory $RepoRoot -AllowFail
-        if ($tracked.Exit -eq 0) {
-            $existing.Add($rel)
-            Invoke-Git -Arguments @('-c', 'core.safecrlf=false', 'rm', '--', $rel) -WorkingDirectory $RepoRoot | Out-Null
+    $commitPaths = [System.Collections.Generic.List[string]]::new()
+    foreach ($item in $norm) {
+        if ($item.Kind -eq 'delete') {
+            $tracked = Invoke-Git -Arguments @('ls-files', '--error-unmatch', '--', $item.RelativePath) -WorkingDirectory $RepoRoot -AllowFail
+            if (Test-Path -LiteralPath $item.FullPath) { Remove-Item -LiteralPath $item.FullPath -Force }
+            if ($tracked.Exit -eq 0) {
+                Invoke-Git -Arguments @('-c', 'core.safecrlf=false', 'add', '-A', '--', $item.RelativePath) -WorkingDirectory $RepoRoot | Out-Null
+                $commitPaths.Add($item.RelativePath)
+            }
         }
         else {
-            $full = Join-Path $RepoRoot ($rel -replace '/', '\')
-            if (Test-Path -LiteralPath $full) { Remove-Item -LiteralPath $full -Force }
+            Invoke-Git -Arguments @('-c', 'core.safecrlf=false', 'add', '--', $item.RelativePath) -WorkingDirectory $RepoRoot | Out-Null
+            $commitPaths.Add($item.RelativePath)
         }
     }
-    if ($existing.Count -eq 0) {
-        Write-WarnMsg '这些文件未被 git 跟踪，没有可提交的改动。'
-        return $true
-    }
-    foreach ($rel in $paths) {
-        $full = Join-Path $RepoRoot ($rel -replace '/', '\')
-        Remove-EmptyParentDirectories -Path $full -RepoRoot $RepoRoot
+    foreach ($item in $removes) {
+        Remove-EmptyParentDirectories -Path $item.FullPath -RepoRoot $RepoRoot
     }
     $readmeChanged = $false
     if (Update-ReadmeAppList) {
         $readmeChanged = $readmeCleanBefore
         if (-not $readmeCleanBefore) {
-            Write-WarnMsg 'README.md 已有未提交改动，应用列表已更新但不会包含在本次提交中。'
+            Write-WarnMsg 'README.md / APPS.md 已有未提交改动，应用列表已更新但不会包含在本次提交中。'
         }
     }
-    $commitPaths = @($existing.ToArray())
     if ($readmeChanged) {
         foreach ($docRel in 'README.md', 'APPS.md') {
             $docFull = Join-Path $RepoRoot $docRel
@@ -604,7 +539,7 @@ function Invoke-SubmitDelete {
             $docDiff = Invoke-Git -Arguments @('status', '--porcelain', '--', $docRel) -WorkingDirectory $RepoRoot -AllowFail
             if ($docDiff.Output) {
                 Invoke-Git -Arguments @('-c', 'core.safecrlf=false', 'add', '--', $docRel) -WorkingDirectory $RepoRoot | Out-Null
-                $commitPaths += $docRel
+                $commitPaths.Add($docRel)
             }
         }
     }
@@ -614,7 +549,7 @@ function Invoke-SubmitDelete {
         return $true
     }
 
-    $commitArgs = @('-c', 'core.safecrlf=false', 'commit', '-m', $commitMsg, '-m', ($body + "`n`nCo-Authored-By: Claude Code <noreply@anthropic.com>"), '--') + $commitPaths
+    $commitArgs = @('-c', 'core.safecrlf=false', 'commit', '-m', $commitMsg, '-m', ($body + "`n`nCo-Authored-By: Claude Code <noreply@anthropic.com>"), '--') + $commitPaths.ToArray()
     Invoke-Git -Arguments $commitArgs -WorkingDirectory $RepoRoot | Out-Null
     Write-Ok "已提交: $commitMsg"
 
@@ -631,71 +566,65 @@ function Invoke-SubmitDelete {
     }
 
     # Fork + PR mode
-    $gh = Get-GhExe
-    if (-not $gh) {
-        Write-ErrorMsg 'PR 模式需要 GitHub CLI (gh)。'
-        return $false
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    if ($isSingleUpsert) {
+        $item = $norm[0]
+        $branchSlug = "$($item.AppName)-$($item.Version)"
     }
-    $login = $auth.Login
-    $forkSlug = "$login/$($upstreamSlug.Split('/')[1])"
-    $branchSlug = if ($names.Count -eq 1) { $names[0] } else { "remove-$($names.Count)-manifests" }
-    $branchName = "manifest-maker/" + ($branchSlug -replace '[^A-Za-z0-9._\-]', '-') + "-" + (Get-Date -Format 'yyyyMMdd-HHmmss')
+    elseif ($isSingleDelete) {
+        $branchSlug = "$($norm[0].AppName)-remove"
+    }
+    else {
+        $branchSlug = "batch-$($norm.Count)"
+    }
+    $branchName = "manifest-maker/" + ($branchSlug -replace '[^A-Za-z0-9._\-]', '-') + "-$stamp"
     if ($branchName.Length -gt 90) { $branchName = $branchName.Substring(0, 90) }
 
     $currentBranch = $origin.Branch
     Invoke-Git -Arguments @('checkout', '-b', $branchName) -WorkingDirectory $RepoRoot | Out-Null
-
-    Write-Step "检查 Fork: $forkSlug"
-    $forkExists = $true
-    $forkCheck = Invoke-Git -Arguments @('ls-remote', '--exit-code', "https://github.com/$forkSlug.git", 'HEAD') -WorkingDirectory $RepoRoot -AllowFail
-    if ($forkCheck.Exit -ne 0) {
-        $forkExists = $false
-        Write-Step "创建 Fork: $forkSlug ..."
-        $forkOut = & $gh repo fork $upstreamSlug --clone=false --remote=false 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) {
-            Write-ErrorMsg "创建 Fork 失败: $($forkOut.Trim())"
-            return $false
-        }
-        for ($i = 0; $i -lt 10; $i++) {
-            Start-Sleep -Seconds 2
-            $chk = Invoke-Git -Arguments @('ls-remote', '--exit-code', "https://github.com/$forkSlug.git", 'HEAD') -WorkingDirectory $RepoRoot -AllowFail
-            if ($chk.Exit -eq 0) { $forkExists = $true; break }
-        }
-        if (-not $forkExists) {
-            Write-WarnMsg "Fork $forkSlug 尚未就绪，请稍后重试。"
-            return $false
-        }
-    }
-
-    Write-Step "推送分支到 Fork: $branchName ..."
-    $pushUrl = "https://github.com/$forkSlug.git"
-    $push = Invoke-Git -Arguments @('push', $pushUrl, "${branchName}:refs/heads/$branchName") -WorkingDirectory $RepoRoot -AllowFail
-    if ($push.Exit -ne 0) {
-        Write-ErrorMsg "推送到 Fork 失败: $($push.Output)"
-        Write-Info "当前位于分支 $branchName，可修复后手动推送并创建 PR。"
-        return $false
-    }
-    Write-Ok "分支已推送到 $forkSlug"
-
-    $prBody = @(
-        $body
-        ''
-        "Branch: ``$branchName``"
-        ''
-        'Generated with [manifest-maker](https://github.com/' + $upstreamSlug + '/tree/' + $baseBranch + '/manifest-maker).'
-        ''
-        '🤖 Generated with [Claude Code](https://claude.com/claude-code)'
-    ) -join "`n"
-    Write-Step '创建 Pull Request ...'
-    $prOut = & $gh pr create --repo $upstreamSlug --base $baseBranch --head "${login}:$branchName" --title $commitMsg --body $prBody 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) {
-        Write-ErrorMsg "创建 PR 失败: $($prOut.Trim())"
-        Write-Info "分支已推送，可访问 https://github.com/$forkSlug 手动创建 PR。"
-        return $false
-    }
-    $prUrl = ($prOut -split "`n" | Where-Object { $_ -match 'https://github\.com/' } | Select-Object -Last 1)
-    if (-not $prUrl) { $prUrl = $prOut.Trim() }
-    Write-Ok "Pull Request 已创建: $prUrl"
+    $ok = Publish-PullRequest -UpstreamSlug $upstreamSlug -BaseBranch $baseBranch -BranchName $branchName -CommitMsg $commitMsg -Body $body -RepoRoot $RepoRoot
+    if (-not $ok) { return $false }
     Invoke-Git -Arguments @('checkout', $currentBranch) -WorkingDirectory $RepoRoot -AllowFail | Out-Null
     return $true
+}
+
+function Invoke-SubmitManifest {
+    param(
+        [string]$ManifestPath,
+        [string]$AppName,
+        [string]$Version,
+        [string]$Source,
+        [string]$RepoRoot = $script:RepoRoot,
+        [ValidateSet('auto', 'direct', 'pr')]
+        [string]$Mode = 'auto',
+        [switch]$DryRun,
+        [switch]$NoCommit
+    )
+    $item = [pscustomobject]@{
+        Path     = $ManifestPath
+        AppName  = $AppName
+        Version  = $Version
+        Source   = $Source
+        Kind     = 'upsert'
+    }
+    return Invoke-SubmitChanges -Items @($item) -RepoRoot $RepoRoot -Mode $Mode -DryRun:$DryRun -NoCommit:$NoCommit
+}
+
+function Invoke-SubmitDelete {
+    param(
+        [string[]]$RelativePaths,
+        [string]$RepoRoot = $script:RepoRoot,
+        [ValidateSet('auto', 'direct', 'pr')]
+        [string]$Mode = 'auto',
+        [switch]$DryRun,
+        [switch]$NoCommit
+    )
+    $items = @()
+    foreach ($p in $RelativePaths) {
+        $items += [pscustomobject]@{
+            Path = $p
+            Kind = 'delete'
+        }
+    }
+    return Invoke-SubmitChanges -Items $items -RepoRoot $RepoRoot -Mode $Mode -DryRun:$DryRun -NoCommit:$NoCommit
 }

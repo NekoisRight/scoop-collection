@@ -3,11 +3,12 @@
 根据 **GitHub Release** 或 **winget** 自动生成符合本仓库（`collection` bucket）规则的 Scoop manifest，并可选地登录 GitHub 后自动提交、推送或发起 Pull Request；也支持查看、搜索、删除已有应用并提交。
 
 - 提前选择来源：`github` 或 `winget`
+- 支持批量：一次传入多个 GitHub 仓库或 winget 包 ID，全部生成并校验后合并为**一次提交**
 - 自动查询最新版本、下载地址与 SHA256
 - 自动探测安装包类型（Inno Setup / NSIS / MSI / 便携式等）并写入 abyss 风格的生命周期钩子
 - 自动生成 `checkver` 与 `autoupdate`，与仓库现有的 GitHub Actions 自动更新流程兼容
 - 生成后先做字段校验和 `checkver` 校验，再提交
-- 查看 / 搜索 `bucket/` 中所有应用，选择废弃应用后删除并提交（自动清理空目录并更新应用列表）
+- 查看 / 搜索 `bucket/` 中所有应用，支持一次选择多个废弃应用批量删除并合并为一次提交（自动清理空目录并更新应用列表）
 - 有仓库写权限时直接提交并推送；没有写权限时自动 Fork 并创建 PR，方便他人协作贡献
 
 ## 目录结构
@@ -52,23 +53,23 @@ pwsh -NoProfile -File .\manifest-maker\manifest-maker.ps1
 交互式菜单：
 
 ```
-1. 从 GitHub Release 生成 manifest
-2. 从 winget 生成 manifest
+1. 从 GitHub Release 生成 manifest（支持批量，多个用逗号分隔）
+2. 从 winget 生成 manifest（支持批量，多个用逗号分隔）
 3. 登录 / 刷新 GitHub 授权
 4. 校验已有 manifest
-5. 提交已有 manifest（推送或 PR）
-6. 查看 / 搜索 / 删除应用
+5. 提交已有 manifest（推送或 PR，支持批量，多个路径用逗号分隔）
+6. 查看 / 搜索 / 删除应用（支持批量选择）
 0. 退出
 ```
 
 ## 命令行用法
 
 ```powershell
-# 从 GitHub Release 生成
-pwsh -File .\manifest-maker\manifest-maker.ps1 github <owner/repo> [选项]
+# 从 GitHub Release 生成（可一次传入多个仓库，用逗号或空格分隔）
+pwsh -File .\manifest-maker\manifest-maker.ps1 github <owner/repo> [<owner/repo> ...] [选项]
 
-# 从 winget 生成
-pwsh -File .\manifest-maker\manifest-maker.ps1 winget <PackageIdentifier> [选项]
+# 从 winget 生成（可一次传入多个 PackageIdentifier）
+pwsh -File .\manifest-maker\manifest-maker.ps1 winget <PackageIdentifier> [<PackageIdentifier> ...] [选项]
 
 # 登录 GitHub 并配置 git 凭据
 pwsh -File .\manifest-maker\manifest-maker.ps1 login
@@ -76,16 +77,26 @@ pwsh -File .\manifest-maker\manifest-maker.ps1 login
 # 校验已有 manifest（字段检查 + checkver）
 pwsh -File .\manifest-maker\manifest-maker.ps1 check <manifest文件>
 
-# 提交已有 manifest
-pwsh -File .\manifest-maker\manifest-maker.ps1 submit <manifest文件> [选项]
+# 提交已有 manifest（可一次传入多个文件）
+pwsh -File .\manifest-maker\manifest-maker.ps1 submit <manifest文件> [<manifest文件> ...] [选项]
 
 # 查看 / 搜索应用（关键词可匹配应用名、版本、来源、说明）
 pwsh -File .\manifest-maker\manifest-maker.ps1 list [关键词]
 
-# 删除应用并提交（支持应用名、通配符或列表中的编号；不带参数时进入搜索选择）
-pwsh -File .\manifest-maker\manifest-maker.ps1 remove AppName [选项]
+# 删除应用并提交（支持应用名、通配符或列表中的编号；可一次传入多个，不带参数时进入搜索选择）
+pwsh -File .\manifest-maker\manifest-maker.ps1 remove AppName [AppName2 ...] [选项]
+pwsh -File .\manifest-maker\manifest-maker.ps1 remove App1,App2 -Yes
 pwsh -File .\manifest-maker\manifest-maker.ps1 remove
 ```
+
+### 批量添加 / 删除
+
+- **批量添加**：`github` / `winget` 后可以跟多个目标（逗号、中文逗号或空格分隔，也支持分多次参数传入）。工具会逐个生成并校验，全部成功（或部分成功）的 manifest 会**合并为一次提交**；失败的目标会在最后汇总列出，不影响其他成功项。
+  - 批量模式下 `-AppName`、`-Publisher`、`-Homepage`、`-Asset` 等单项选项会被忽略（每个目标使用自动推断的默认值）；需要单独调整的包请先用单项命令生成，再用 `submit` 一起提交。
+  - 批量模式不支持 `-Output`（各应用按 bucket 规则写入各自路径）。
+  - 只要有失败项，命令最终会以非零状态码退出，但已成功的项仍会一起提交。
+- **批量删除**：`remove` 支持一次指定多个应用名/通配符/编号，交互模式下也可以输入多个编号（如 `1,3,5`）一次选中；确认后合并为一次提交，并统一更新 `README.md` 与 `APPS.md`、清理空目录。
+- **批量提交已有文件**：`submit` 后跟多个 manifest 路径（逗号或空格分隔）同样合并为一次提交。
 
 `remove` 在交互模式下会先显示应用列表，可输入关键词搜索、输入编号选择（多个用逗号分隔），确认后删除 manifest 并提交；提交前会自动清理空的 Publisher / 首字母目录，并更新 `README.md` 与 `APPS.md` 的应用列表。
 
@@ -177,9 +188,17 @@ pwsh -File .\manifest-maker\manifest-maker.ps1 remove
 
 提交信息格式：
 
-- 新增：`<AppName>: add version <version>`
-- 更新：`<AppName>: update to version <version>`
-- 删除：`<AppName>: remove`（多个为 `Remove N manifests`）
+- 单个新增：`<AppName>: add version <version>`
+- 单个更新：`<AppName>: update to version <version>`
+- 单个删除：`<AppName>: remove`
+- 批量提交（多个 manifest 合并为一次提交）：
+  - 全部新增：`Add N manifests`
+  - 全部更新：`Update N manifests`
+  - 全部删除：`Remove N manifests`
+  - 混合操作：`Update manifests (add N, update N, remove N)`
+  - 提交正文会逐行列出本次涉及的 `App` / `Version` / `Source` 或 `Removed` 项
+
+PR 模式的分支名：单个生成/更新为 `manifest-maker/<app>-<version>-<时间>`，单个删除为 `manifest-maker/<app>-remove-<时间>`，批量提交为 `manifest-maker/batch-<数量>-<时间>`。
 
 提交前会：
 
@@ -222,6 +241,16 @@ pwsh -File .\manifest-maker\manifest-maker.ps1 remove
 # 删除应用（先 -DryRun 预览，确认无误后去掉 -DryRun 或加 -Yes）
 .\manifest-maker\manifest-maker.cmd remove zTools.zTools -DryRun -Yes
 .\manifest-maker\manifest-maker.cmd remove zTools.zTools -Yes
+
+# 批量添加（多个仓库合并为一次提交）
+.\manifest-maker\manifest-maker.cmd github Predidit/Kazumi,JanDeDobbeleer/oh-my-posh -Yes
+
+# 批量从 winget 添加
+.\manifest-maker\manifest-maker.cmd winget zTools.zTools,Anthropic.ClaudeCode -Yes
+
+# 批量删除（合并为一次提交）
+.\manifest-maker\manifest-maker.cmd remove zTools.zTools Predidit.Kazumi -DryRun -Yes
+.\manifest-maker\manifest-maker.cmd remove zTools.zTools,Predidit.Kazumi -Yes
 ```
 
 ## 注意事项
