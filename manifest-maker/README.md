@@ -15,8 +15,10 @@
 
 ```
 manifest-maker/
-├── manifest-maker.cmd     Windows 启动脚本（双击或在终端运行）
-├── manifest-maker.ps1     主程序
+├── manifest-maker-gui.cmd Windows GUI 图形界面启动脚本（双击即用）
+├── manifest-maker-gui.ps1 WPF 图形界面主程序
+├── gui/
+│   └── MainWindow.xaml    WPF 界面布局
 └── lib/
     ├── Common.ps1         通用工具（输出、JSON 写入、版本比较、HTTP）
     ├── Hooks.ps1          abyss 生命周期钩子模板
@@ -43,11 +45,8 @@ manifest-maker/
 在仓库根目录执行：
 
 ```powershell
-# 交互式菜单（推荐，可在此选择 GitHub 或 winget）
-.\manifest-maker\manifest-maker.cmd
-
-# 或直接运行脚本
-pwsh -NoProfile -File .\manifest-maker\manifest-maker.ps1
+# 图形界面（双击即可打开，支持生成/校验/应用管理/GitHub 登录与一键推送）
+.\manifest-maker\manifest-maker-gui.cmd
 ```
 
 交互式菜单：

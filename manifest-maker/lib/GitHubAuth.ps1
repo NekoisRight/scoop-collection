@@ -1,4 +1,4 @@
-# GitHub CLI login helpers.
+﻿# GitHub CLI login helpers.
 
 function Get-GhExe {
     $cmd = Get-Command gh -ErrorAction SilentlyContinue
@@ -57,9 +57,6 @@ function Show-GitHubAuthStatus {
     Write-Ok "已登录 GitHub: $($info.Login)（令牌来源: $($info.TokenSource)，协议: $($info.GitProtocol)）"
     $scopeText = if ($info.Scopes.Count -gt 0) { $info.Scopes -join ', ' } else { '(无)' }
     Write-Info "Token scopes: $scopeText"
-    if (-not $info.HasWorkflow) {
-        Write-WarnMsg "当前令牌缺少 'workflow' scope，无法推送修改 .github/workflows 的提交。可运行 'manifest-maker.ps1 login' 刷新授权。"
-    }
     return $true
 }
 
@@ -72,23 +69,16 @@ function Invoke-GitHubLogin {
     }
     $info = Get-GitHubAuthInfo
     $needLogin = (-not $info) -or $ForceRefresh
-    if ($info -and -not $info.HasWorkflow) {
-        Write-Step "当前授权缺少 workflow scope，刷新 GitHub 授权（会打开浏览器）..."
-        & $gh auth refresh --hostname github.com --scopes workflow
-        if ($LASTEXITCODE -ne 0) {
-            Write-WarnMsg '授权刷新失败或已取消，将保留现有授权。'
-        }
-    }
-    elseif ($needLogin) {
+    if ($needLogin) {
         Write-Step '登录 GitHub（将打开浏览器完成授权）...'
-        & $gh auth login --hostname github.com --git-protocol https --web --scopes workflow
+        & $gh auth login --hostname github.com --git-protocol https --web
         if ($LASTEXITCODE -ne 0) {
             Write-ErrorMsg 'GitHub 登录失败。'
             return $false
         }
     }
     else {
-        Write-Ok "已登录 GitHub: $($info.Login)（已包含 workflow scope）"
+        Write-Ok "已登录 GitHub: $($info.Login)"
     }
 
     Write-Step '配置 git 使用 GitHub CLI 作为 github.com 的凭据助手...'
@@ -99,13 +89,37 @@ function Invoke-GitHubLogin {
     else {
         Write-Ok 'git 凭据助手已配置。'
     }
+    if (Get-Command Reset-GitHubTokenCache -ErrorAction SilentlyContinue) {
+        Reset-GitHubTokenCache
+    }
     $after = Get-GitHubAuthInfo
     if ($after) {
         Write-Ok "GitHub 登录状态正常: $($after.Login)"
-        if (-not $after.HasWorkflow) {
-            Write-WarnMsg "令牌仍缺少 workflow scope；仅推送清单文件（不涉及 .github/workflows）不受影响。"
-        }
         return $true
     }
     return $false
+}
+
+function Invoke-GitHubLogout {
+    $gh = Get-GhExe
+    if (-not $gh) {
+        Write-ErrorMsg '未找到 GitHub CLI (gh)。'
+        return $false
+    }
+    $info = Get-GitHubAuthInfo
+    if (-not $info) {
+        Write-Info '当前未登录 GitHub。'
+        if (Get-Command Reset-GitHubTokenCache -ErrorAction SilentlyContinue) {
+            Reset-GitHubTokenCache
+        }
+        return $true
+    }
+    & $gh auth logout --hostname github.com --user $info.Login 2>&1 | Out-Null
+    $ok = ($LASTEXITCODE -eq 0)
+    if (Get-Command Reset-GitHubTokenCache -ErrorAction SilentlyContinue) {
+        Reset-GitHubTokenCache
+    }
+    if ($ok) { Write-Ok "已退出 GitHub 账号: $($info.Login)" }
+    else { Write-WarnMsg '退出 GitHub 登录失败或已取消。' }
+    return $ok
 }

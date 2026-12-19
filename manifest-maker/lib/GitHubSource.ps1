@@ -1,4 +1,4 @@
-# GitHub Release source: build a manifest from a GitHub repository's latest release.
+﻿# GitHub Release source: build a manifest from a GitHub repository's latest release.
 
 function ConvertTo-GitHubRepoSlug {
     param([string]$InputText)
@@ -210,7 +210,8 @@ function Get-GitHubUrlTemplate {
     if ($slashIdx -ge 0 -and $Version) {
         $dirPart = $base.Substring(0, $slashIdx + 1)
         $leaf = $base.Substring($slashIdx + 1)
-        $leaf = $leaf.Replace($Version, '$version')
+        $escapedVer = [regex]::Escape($Version)
+        $leaf = [regex]::Replace($leaf, "(?<![0-9A-Za-z.])$escapedVer(?![0-9.])", '$version')
         $base = $dirPart + $leaf
     }
     return $base + $query + $fragment
@@ -222,38 +223,7 @@ function Get-UrlSuffixBytes {
         [long]$Size = 0,
         [int]$MaxBytes = 524288
     )
-    $client = $null
-    try {
-        $handler = [System.Net.Http.HttpClientHandler]::new()
-        $handler.AllowAutoRedirect = $true
-        $client = [System.Net.Http.HttpClient]::new($handler)
-        $client.Timeout = [TimeSpan]::FromSeconds(45)
-        $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Url)
-        # GitHub's asset CDN rejects suffix ranges ("bytes=-N" -> 501), so ask for an explicit range when the size is known.
-        $range = if ($Size -gt 0) { "bytes=$([Math]::Max(0, $Size - $MaxBytes))-$($Size - 1)" } else { "bytes=-$MaxBytes" }
-        [void]$req.Headers.TryAddWithoutValidation('Range', $range)
-        [void]$req.Headers.TryAddWithoutValidation('User-Agent', 'manifest-maker/1.0')
-        $resp = $client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
-        if ([int]$resp.StatusCode -ne 206) { return $null }
-        $stream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
-        $ms = [System.IO.MemoryStream]::new()
-        $buffer = [byte[]]::new(65536)
-        $total = 0
-        while ($total -lt $MaxBytes) {
-            $read = $stream.Read($buffer, 0, [Math]::Min($buffer.Length, $MaxBytes - $total))
-            if ($read -le 0) { break }
-            $ms.Write($buffer, 0, $read)
-            $total += $read
-        }
-        $stream.Dispose()
-        return , $ms.ToArray()
-    }
-    catch {
-        return $null
-    }
-    finally {
-        if ($client) { $client.Dispose() }
-    }
+    return Get-UrlRangeBytes -Url $Url -MaxBytes $MaxBytes -FromEnd -TotalSize $Size
 }
 
 function Get-ExeInstallerKind {
@@ -266,7 +236,7 @@ function Get-ExeInstallerKind {
         if (-not $bytes -or $bytes.Length -eq 0) { return $null }
         $text = [System.Text.Encoding]::ASCII.GetString($bytes)
         if ($text -match 'Nullsoft\.NSIS|NullsoftInst|Nullsoft Install System') { return 'nsis' }
-        if ($text -match 'Inno Setup Setup Data|JR\.Inno\.Setup|Inno Setup') { return 'inno' }
+        if ($text -match 'Inno Setup Setup Data|JR\.Inno\.Setup') { return 'inno' }
         return $null
     }
     $first = Get-UrlPrefixBytes -Url $Url -MaxBytes 262144
@@ -481,18 +451,7 @@ function New-GitHubManifest {
         if ($extractTo -and $movesToApp) { $manifest.extract_to = $extractTo }
         if ($bin) { $manifest.bin = $bin }
         if ($shortcutSpec) {
-            $shortcuts = [System.Collections.Generic.List[object]]::new()
-            foreach ($item in ($shortcutSpec -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
-                if ($item -match '^(.+?)=(.+)$') {
-                    $shortcuts.Add([object[]]@($Matches[1].Trim(), $Matches[2].Trim()))
-                }
-                elseif ($bin) {
-                    $shortcuts.Add([object[]]@($bin, $item))
-                }
-                else {
-                    Write-WarnMsg "快捷方式 '$item' 缺少路径（格式 路径=名称），已跳过。"
-                }
-            }
+            $shortcuts = ConvertTo-ManifestShortcuts -Spec $shortcutSpec -DefaultBin $bin
             if ($shortcuts.Count -gt 0) { $manifest.shortcuts = $shortcuts }
         }
 

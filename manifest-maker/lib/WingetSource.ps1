@@ -1,4 +1,4 @@
-# winget source: build a manifest from a microsoft/winget-pkgs package.
+﻿# winget source: build a manifest from a microsoft/winget-pkgs package.
 
 $script:WingetDirCache = @{}
 
@@ -159,10 +159,12 @@ function New-WingetManifest {
     $installerInfo = ConvertFrom-Yaml $installerYamlText
     if (-not $installerInfo) { throw '解析 installer.yaml 失败' }
 
-    # Locale files: prefer zh-CN + en-US to build a bilingual description.
+    # Locale files: only fetch zh-CN and en-US to avoid unnecessary GitHub API calls.
     $localeData = @{}
+    $wantedLocales = @('zh-CN', 'en-US')
     foreach ($lf in ($files | Where-Object { $_.name -match '\.locale\.([A-Za-z0-9-]+)\.ya?ml$' })) {
         $lang = [regex]::Match($lf.name, '\.locale\.([A-Za-z0-9-]+)\.ya?ml$').Groups[1].Value
+        if ($wantedLocales -notcontains $lang) { continue }
         try {
             $text = Invoke-GitHubRest -Endpoint ("repos/microsoft/winget-pkgs/contents/$versionPath/$($lf.name)") -Raw
             $localeData[$lang] = ConvertFrom-Yaml $text
@@ -404,18 +406,7 @@ function New-WingetManifest {
     if ($extractTo -and $supportsExtractTo) { $manifest.extract_to = $extractTo }
     if ($bin) { $manifest.bin = $bin }
     if ($shortcutSpec) {
-        $shortcuts = [System.Collections.Generic.List[object]]::new()
-        foreach ($item in ($shortcutSpec -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
-            if ($item -match '^(.+?)=(.+)$') {
-                $shortcuts.Add([object[]]@($Matches[1].Trim(), $Matches[2].Trim()))
-            }
-            elseif ($bin -is [string]) {
-                $shortcuts.Add([object[]]@($bin, $item))
-            }
-            else {
-                Write-WarnMsg "快捷方式 '$item' 缺少路径（格式 路径=名称），已跳过。"
-            }
-        }
+        $shortcuts = ConvertTo-ManifestShortcuts -Spec $shortcutSpec -DefaultBin $bin
         if ($shortcuts.Count -gt 0) { $manifest.shortcuts = $shortcuts }
     }
 

@@ -1,4 +1,4 @@
-# Validation and submission (git/gh) helpers.
+﻿# Validation and submission (git/gh) helpers.
 
 function Test-ManifestFile {
     param(
@@ -23,12 +23,21 @@ function Test-ManifestFile {
         return $result
     }
     foreach ($req in 'version', 'homepage', 'license') {
-        if (-not $json.PSObject.Properties[$req] -or [string]::IsNullOrWhiteSpace([string]$json.$req)) {
+        if (-not $json.PSObject.Properties[$req] -or $null -eq $json.$req) {
+            $result.Errors.Add("缺少必填字段: $req")
+            continue
+        }
+        if ($req -eq 'license') {
+            if ($json.license -is [string]) {
+                if ([string]::IsNullOrWhiteSpace($json.license)) { $result.Errors.Add('缺少必填字段: license') }
+            }
+            elseif ([string]::IsNullOrWhiteSpace([string]$json.license.identifier) -and [string]::IsNullOrWhiteSpace([string]$json.license.url)) {
+                $result.Errors.Add('license 缺少 identifier 或 url')
+            }
+        }
+        elseif ([string]::IsNullOrWhiteSpace([string]$json.$req)) {
             $result.Errors.Add("缺少必填字段: $req")
         }
-    }
-    if ($json.license -and $json.license -is [string] -and -not $json.license.identifier) {
-        # string license is valid per schema
     }
     if ($json.version -and ([string]$json.version -notmatch '^[A-Za-z0-9_.+\-]+$')) {
         $result.Errors.Add("version 包含非法字符: $($json.version)")
@@ -55,7 +64,6 @@ function Test-ManifestFile {
     }
     if ($json.checkver) {
         $cv = $json.checkver
-        $known = @('github', 'commit', 'winget', 'psgallery', 'url', 'dynamic', 'redirect', 'from_installer', 'script', 'jsonpath', 'regex', 'xpath', 'max', 'reverse', 'replace', 'note')
         $hasSource = $false
         foreach ($k in 'github', 'commit', 'winget', 'psgallery', 'from_installer', 'dynamic', 'redirect', 'url', 'script') {
             if ($cv.PSObject.Properties[$k]) { $hasSource = $true }
@@ -281,8 +289,6 @@ function Publish-PullRequest {
         "Branch: ``$BranchName``"
         ''
         'Generated with [manifest-maker](https://github.com/' + $UpstreamSlug + '/tree/' + $BaseBranch + '/manifest-maker).'
-        ''
-        '🤖 Generated with [Claude Code](https://claude.com/claude-code)'
     ) -join "`n"
     Write-Step '创建 Pull Request ...'
     $prOut = & $gh pr create --repo $UpstreamSlug --base $BaseBranch --head "${login}:$BranchName" --title $CommitMsg --body $prBody 2>&1 | Out-String
@@ -294,8 +300,6 @@ function Publish-PullRequest {
     $prUrl = ($prOut -split "`n" | Where-Object { $_ -match 'https://github\.com/' } | Select-Object -Last 1)
     if (-not $prUrl) { $prUrl = $prOut.Trim() }
     Write-Ok "Pull Request 已创建: $prUrl"
-    # Return to the original branch for local convenience.
-    Invoke-Git -Arguments @('checkout', $BaseBranch) -WorkingDirectory $RepoRoot -AllowFail | Out-Null
     return $true
 }
 
@@ -507,85 +511,94 @@ function Invoke-SubmitChanges {
         }
     }
 
-    $commitPaths = [System.Collections.Generic.List[string]]::new()
-    foreach ($item in $norm) {
-        if ($item.Kind -eq 'delete') {
-            $tracked = Invoke-Git -Arguments @('ls-files', '--error-unmatch', '--', $item.RelativePath) -WorkingDirectory $RepoRoot -AllowFail
-            if (Test-Path -LiteralPath $item.FullPath) { Remove-Item -LiteralPath $item.FullPath -Force }
-            if ($tracked.Exit -eq 0) {
-                Invoke-Git -Arguments @('-c', 'core.safecrlf=false', 'add', '-A', '--', $item.RelativePath) -WorkingDirectory $RepoRoot | Out-Null
+    $currentBranch = $origin.Branch
+    $branchName = ''
+    $createdPrBranch = $false
+    try {
+        if ($chosenMode -eq 'pr') {
+            $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+            if ($isSingleUpsert) {
+                $item = $norm[0]
+                $branchSlug = "$($item.AppName)-$($item.Version)"
+            }
+            elseif ($isSingleDelete) {
+                $branchSlug = "$($norm[0].AppName)-remove"
+            }
+            else {
+                $branchSlug = "batch-$($norm.Count)"
+            }
+            $branchName = "manifest-maker/" + ($branchSlug -replace '[^A-Za-z0-9._\-]', '-') + "-$stamp"
+            if ($branchName.Length -gt 90) { $branchName = $branchName.Substring(0, 90) }
+            Invoke-Git -Arguments @('checkout', '-b', $branchName) -WorkingDirectory $RepoRoot | Out-Null
+            $createdPrBranch = $true
+        }
+
+        $commitPaths = [System.Collections.Generic.List[string]]::new()
+        foreach ($item in $norm) {
+            if ($item.Kind -eq 'delete') {
+                $tracked = Invoke-Git -Arguments @('ls-files', '--error-unmatch', '--', $item.RelativePath) -WorkingDirectory $RepoRoot -AllowFail
+                if (Test-Path -LiteralPath $item.FullPath) { Remove-Item -LiteralPath $item.FullPath -Force }
+                if ($tracked.Exit -eq 0) {
+                    Invoke-Git -Arguments @('-c', 'core.safecrlf=false', 'add', '-A', '--', $item.RelativePath) -WorkingDirectory $RepoRoot | Out-Null
+                    $commitPaths.Add($item.RelativePath)
+                }
+            }
+            else {
+                Invoke-Git -Arguments @('-c', 'core.safecrlf=false', 'add', '--', $item.RelativePath) -WorkingDirectory $RepoRoot | Out-Null
                 $commitPaths.Add($item.RelativePath)
             }
         }
-        else {
-            Invoke-Git -Arguments @('-c', 'core.safecrlf=false', 'add', '--', $item.RelativePath) -WorkingDirectory $RepoRoot | Out-Null
-            $commitPaths.Add($item.RelativePath)
+        foreach ($item in $removes) {
+            Remove-EmptyParentDirectories -Path $item.FullPath -RepoRoot $RepoRoot
         }
-    }
-    foreach ($item in $removes) {
-        Remove-EmptyParentDirectories -Path $item.FullPath -RepoRoot $RepoRoot
-    }
-    $readmeChanged = $false
-    if (Update-ReadmeAppList) {
-        $readmeChanged = $readmeCleanBefore
-        if (-not $readmeCleanBefore) {
-            Write-WarnMsg 'README.md / APPS.md 已有未提交改动，应用列表已更新但不会包含在本次提交中。'
-        }
-    }
-    if ($readmeChanged) {
-        foreach ($docRel in 'README.md', 'APPS.md') {
-            $docFull = Join-Path $RepoRoot $docRel
-            if (-not (Test-Path -LiteralPath $docFull)) { continue }
-            $docDiff = Invoke-Git -Arguments @('status', '--porcelain', '--', $docRel) -WorkingDirectory $RepoRoot -AllowFail
-            if ($docDiff.Output) {
-                Invoke-Git -Arguments @('-c', 'core.safecrlf=false', 'add', '--', $docRel) -WorkingDirectory $RepoRoot | Out-Null
-                $commitPaths.Add($docRel)
+        $readmeChanged = $false
+        if (Update-ReadmeAppList) {
+            $readmeChanged = $readmeCleanBefore
+            if (-not $readmeCleanBefore) {
+                Write-WarnMsg 'README.md / APPS.md 已有未提交改动，应用列表已更新但不会包含在本次提交中。'
             }
         }
-    }
-    $staged = Invoke-Git -Arguments @('diff', '--cached', '--name-only') -WorkingDirectory $RepoRoot
-    if (-not $staged.Output) {
-        Write-WarnMsg '没有可提交的改动。'
-        return $true
-    }
-
-    $commitArgs = @('-c', 'core.safecrlf=false', 'commit', '-m', $commitMsg, '-m', ($body + "`n`nCo-Authored-By: Claude Code <noreply@anthropic.com>"), '--') + $commitPaths.ToArray()
-    Invoke-Git -Arguments $commitArgs -WorkingDirectory $RepoRoot | Out-Null
-    Write-Ok "已提交: $commitMsg"
-
-    if ($chosenMode -eq 'direct') {
-        Write-Step "推送至 origin/$baseBranch ..."
-        $push = Invoke-Git -Arguments @('push', 'origin', "HEAD:$baseBranch") -WorkingDirectory $RepoRoot -AllowFail
-        if ($push.Exit -ne 0) {
-            Write-ErrorMsg "推送失败: $($push.Output)"
-            Write-Info '提交已在本地完成，可稍后手动执行 git push。'
-            return $false
+        if ($readmeChanged) {
+            foreach ($docRel in 'README.md', 'APPS.md') {
+                $docFull = Join-Path $RepoRoot $docRel
+                if (-not (Test-Path -LiteralPath $docFull)) { continue }
+                $docDiff = Invoke-Git -Arguments @('status', '--porcelain', '--', $docRel) -WorkingDirectory $RepoRoot -AllowFail
+                if ($docDiff.Output) {
+                    Invoke-Git -Arguments @('-c', 'core.safecrlf=false', 'add', '--', $docRel) -WorkingDirectory $RepoRoot | Out-Null
+                    $commitPaths.Add($docRel)
+                }
+            }
         }
-        Write-Ok "已推送到 https://github.com/$upstreamSlug"
-        return $true
-    }
+        $staged = Invoke-Git -Arguments @('diff', '--cached', '--name-only') -WorkingDirectory $RepoRoot
+        if (-not $staged.Output) {
+            Write-WarnMsg '没有可提交的改动。'
+            return $true
+        }
 
-    # Fork + PR mode
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    if ($isSingleUpsert) {
-        $item = $norm[0]
-        $branchSlug = "$($item.AppName)-$($item.Version)"
-    }
-    elseif ($isSingleDelete) {
-        $branchSlug = "$($norm[0].AppName)-remove"
-    }
-    else {
-        $branchSlug = "batch-$($norm.Count)"
-    }
-    $branchName = "manifest-maker/" + ($branchSlug -replace '[^A-Za-z0-9._\-]', '-') + "-$stamp"
-    if ($branchName.Length -gt 90) { $branchName = $branchName.Substring(0, 90) }
+        $commitArgs = @('-c', 'core.safecrlf=false', 'commit', '-m', $commitMsg, '-m', $body, '--') + $commitPaths.ToArray()
+        Invoke-Git -Arguments $commitArgs -WorkingDirectory $RepoRoot | Out-Null
+        Write-Ok "已提交: $commitMsg"
 
-    $currentBranch = $origin.Branch
-    Invoke-Git -Arguments @('checkout', '-b', $branchName) -WorkingDirectory $RepoRoot | Out-Null
-    $ok = Publish-PullRequest -UpstreamSlug $upstreamSlug -BaseBranch $baseBranch -BranchName $branchName -CommitMsg $commitMsg -Body $body -RepoRoot $RepoRoot
-    if (-not $ok) { return $false }
-    Invoke-Git -Arguments @('checkout', $currentBranch) -WorkingDirectory $RepoRoot -AllowFail | Out-Null
-    return $true
+        if ($chosenMode -eq 'direct') {
+            Write-Step "推送至 origin/$baseBranch ..."
+            $push = Invoke-Git -Arguments @('push', 'origin', "HEAD:$baseBranch") -WorkingDirectory $RepoRoot -AllowFail
+            if ($push.Exit -ne 0) {
+                Write-ErrorMsg "推送失败: $($push.Output)"
+                Write-Info '提交已在本地完成，可稍后手动执行 git push。'
+                return $false
+            }
+            Write-Ok "已推送到 https://github.com/$upstreamSlug"
+            return $true
+        }
+
+        $ok = Publish-PullRequest -UpstreamSlug $upstreamSlug -BaseBranch $baseBranch -BranchName $branchName -CommitMsg $commitMsg -Body $body -RepoRoot $RepoRoot
+        return [bool]$ok
+    }
+    finally {
+        if ($createdPrBranch -and $currentBranch) {
+            Invoke-Git -Arguments @('checkout', $currentBranch) -WorkingDirectory $RepoRoot -AllowFail | Out-Null
+        }
+    }
 }
 
 function Invoke-SubmitManifest {

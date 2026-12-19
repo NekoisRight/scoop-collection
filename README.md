@@ -38,28 +38,20 @@ scoop update *
 
 ## 添加 / 更新应用（manifest-maker）
 
-本仓库附带一个清单生成工具 [`manifest-maker`](manifest-maker/README.md)，可以根据 GitHub Release 或 winget 自动生成符合本仓库规则的 Scoop manifest，并支持校验、提交、推送和发起 Pull Request。
+本仓库附带一个图形界面清单维护工具 [`manifest-maker`](manifest-maker/README.md)，可以根据 GitHub Release 或 winget 自动生成符合本仓库规则的 Scoop manifest，并支持校验、应用管理、GitHub 登录、一键推送和自动发起 Pull Request。
 
 ```powershell
-# 交互式菜单（选择 GitHub 或 winget 来源）
-.\manifest-maker\manifest-maker.cmd
-
-# 或直接指定来源（支持一次传入多个目标批量生成/删除，合并为一次提交）
-.\manifest-maker\manifest-maker.cmd github <owner/repo>[,<owner/repo>...]
-.\manifest-maker\manifest-maker.cmd winget <PackageIdentifier>[,<PackageIdentifier>...]
-.\manifest-maker\manifest-maker.cmd remove <应用名>[,<应用名>...]
-
-# 登录 GitHub（首次使用或需要刷新授权时）
-.\manifest-maker\manifest-maker.cmd login
+# 双击或运行即可启动 GUI（支持一键登录 GitHub 与可视化提交）
+.\manifest-maker\manifest-maker-gui.cmd
 ```
 
-- 详细用法、选项与生成规则见 [manifest-maker/README.md](manifest-maker/README.md)
+- 详细功能与使用说明见 [manifest-maker/README.md](manifest-maker/README.md)
 - 需要 PowerShell 7、Scoop、Git、GitHub CLI（`gh`）；winget 来源还需要 `powershell-yaml` 模块
-- 维护者可直接推送；其他贡献者使用 `-Mode pr` 会自动 Fork 并创建 Pull Request，欢迎一起补充和维护应用清单
+- 默认 `auto` 模式会自动判断权限：维护者可直接推送，其他贡献者会自动 Fork 并创建 Pull Request（也可在界面中切换 `direct` / `pr`），欢迎一起补充和维护应用清单
 
 ## 贡献
 
-1. Fork 本仓库并克隆到本地
-2. 使用 `manifest-maker` 生成并校验 manifest（或手动编写）
-3. 提交 Pull Request 到 `main` 分支，说明应用名称、版本与来源
+1. 克隆本仓库到本地
+2. 双击运行 [`manifest-maker/manifest-maker-gui.cmd`](manifest-maker/manifest-maker-gui.cmd) 登录 GitHub，生成并校验 manifest
+3. 点击「一键生成并推送」提交 Pull Request（无写权限时工具会自动 Fork 并创建 PR；也可手动提交 PR 到 `main` 分支）
 4. 合并后，仓库的 GitHub Actions 会定时检查并自动更新清单版本与应用列表

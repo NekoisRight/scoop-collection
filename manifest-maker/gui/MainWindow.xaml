@@ -1,0 +1,426 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="manifest-maker - Scoop Bucket 可视化维护工具"
+        Width="1120" Height="780" MinWidth="920" MinHeight="640"
+        WindowStartupLocation="CenterScreen"
+        Background="#F6F8FA"
+        FontFamily="Microsoft YaHei UI, Segoe UI"
+        FontSize="13">
+    <Window.Resources>
+        <SolidColorBrush x:Key="BorderBrushLight" Color="#D0D7DE"/>
+        <SolidColorBrush x:Key="TextPrimary" Color="#1F2328"/>
+        <SolidColorBrush x:Key="TextSecondary" Color="#656D76"/>
+        <SolidColorBrush x:Key="AccentBlue" Color="#0969DA"/>
+        <SolidColorBrush x:Key="AccentBlueHover" Color="#0860CA"/>
+        <SolidColorBrush x:Key="DangerRed" Color="#CF222E"/>
+        <SolidColorBrush x:Key="SuccessGreen" Color="#1A7F37"/>
+        <SolidColorBrush x:Key="CardBg" Color="#FFFFFF"/>
+
+        <Style x:Key="PrimaryButton" TargetType="Button">
+            <Setter Property="Background" Value="#0969DA"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="14,7"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#0860CA"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Background" Value="#8C959F"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="SecondaryButton" TargetType="Button">
+            <Setter Property="Background" Value="#FFFFFF"/>
+            <Setter Property="Foreground" Value="#1F2328"/>
+            <Setter Property="BorderBrush" Value="#D0D7DE"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#F3F4F6"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.55"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DangerButton" TargetType="Button">
+            <Setter Property="Background" Value="#CF222E"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#A40E26"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Background" Value="#C9A2A6"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="TextBox">
+            <Setter Property="BorderBrush" Value="#D0D7DE"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="7,5"/>
+            <Setter Property="Background" Value="#FFFFFF"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+
+        <Style TargetType="ComboBox">
+            <Setter Property="BorderBrush" Value="#D0D7DE"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="6,4"/>
+            <Setter Property="Background" Value="#FFFFFF"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="170"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header & GitHub Auth Bar -->
+        <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="manifest-maker" FontSize="18" FontWeight="Bold" Foreground="#1F2328"/>
+                        <Border Background="#DDF4FF" CornerRadius="10" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="TxtRepoBadge" Text="仓库检测中..." FontSize="11" Foreground="#0969DA"/>
+                        </Border>
+                    </StackPanel>
+                    <TextBlock Text="Scoop Bucket 应用清单生成 · 校验 · 一键推送 / Fork PR" FontSize="12" Foreground="#656D76" Margin="0,2,0,0"/>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border x:Name="AuthBadgeBorder" Background="#FFF8C5" BorderBrush="#D4A72C" BorderThickness="1" CornerRadius="6" Padding="10,5" Margin="0,0,8,0">
+                        <TextBlock x:Name="TxtAuthStatus" Text="GitHub: 检测中..." FontSize="12" Foreground="#7D4E00"/>
+                    </Border>
+                    <Button x:Name="BtnGitHubLogin" Content="登录 / 刷新授权" Style="{StaticResource PrimaryButton}" Margin="0,0,6,0"/>
+                    <Button x:Name="BtnGitHubLogout" Content="退出" Style="{StaticResource SecondaryButton}" Margin="0,0,6,0"/>
+                    <Button x:Name="BtnRefreshStatus" Content="刷新" Style="{StaticResource SecondaryButton}"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Main Tabs -->
+        <TabControl x:Name="MainTabs" Grid.Row="1" Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1" Margin="0,0,0,10">
+            <!-- Tab 1: Generate Manifest -->
+            <TabItem Header="  生成 Manifest  " Padding="10,6">
+                <Grid Margin="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="460"/>
+                        <ColumnDefinition Width="12"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left Form -->
+                    <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto">
+                        <StackPanel>
+                            <TextBlock Text="1. 选择来源" FontWeight="SemiBold" Foreground="#1F2328" Margin="0,0,0,6"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                <RadioButton x:Name="RbGitHub" Content="GitHub Release" IsChecked="True" Margin="0,0,20,0" VerticalContentAlignment="Center"/>
+                                <RadioButton x:Name="RbWinget" Content="winget-pkgs" VerticalContentAlignment="Center"/>
+                            </StackPanel>
+
+                            <TextBlock x:Name="LblTargetHint" Text="2. 输入 GitHub 仓库（owner/repo 或 URL，支持多行/逗号批量）" FontWeight="SemiBold" Foreground="#1F2328" Margin="0,0,0,4"/>
+                            <TextBox x:Name="TxtTargets" Height="74" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" Margin="0,0,0,10"/>
+
+                            <!-- Advanced Options -->
+                            <Expander Header="高级选项（仅单项生成时生效，留空则自动推断）" IsExpanded="False" Margin="0,0,0,10" Foreground="#1F2328">
+                                <Grid Margin="4,8,4,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="110"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="AppName" VerticalAlignment="Center" Margin="0,3"/>
+                                    <TextBox x:Name="OptAppName" Grid.Row="0" Grid.Column="1" Margin="0,3"/>
+
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="Publisher 目录" VerticalAlignment="Center" Margin="0,3"/>
+                                    <TextBox x:Name="OptPublisher" Grid.Row="1" Grid.Column="1" Margin="0,3"/>
+
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="Description" VerticalAlignment="Center" Margin="0,3"/>
+                                    <TextBox x:Name="OptDescription" Grid.Row="2" Grid.Column="1" Margin="0,3"/>
+
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="Homepage" VerticalAlignment="Center" Margin="0,3"/>
+                                    <TextBox x:Name="OptHomepage" Grid.Row="3" Grid.Column="1" Margin="0,3"/>
+
+                                    <TextBlock Grid.Row="4" Grid.Column="0" Text="License (SPDX)" VerticalAlignment="Center" Margin="0,3"/>
+                                    <TextBox x:Name="OptLicense" Grid.Row="4" Grid.Column="1" Margin="0,3"/>
+
+                                    <TextBlock Grid.Row="5" Grid.Column="0" Text="Tag (GitHub)" VerticalAlignment="Center" Margin="0,3"/>
+                                    <TextBox x:Name="OptTag" Grid.Row="5" Grid.Column="1" Margin="0,3"/>
+
+                                    <TextBlock Grid.Row="6" Grid.Column="0" Text="Version (winget)" VerticalAlignment="Center" Margin="0,3"/>
+                                    <TextBox x:Name="OptVersion" Grid.Row="6" Grid.Column="1" Margin="0,3"/>
+
+                                    <TextBlock Grid.Row="7" Grid.Column="0" Text="Asset (GitHub)" VerticalAlignment="Center" Margin="0,3"/>
+                                    <TextBox x:Name="OptAsset" Grid.Row="7" Grid.Column="1" Margin="0,3"/>
+
+                                    <TextBlock Grid.Row="8" Grid.Column="0" Text="Ext (winget)" VerticalAlignment="Center" Margin="0,3"/>
+                                    <TextBox x:Name="OptExt" Grid.Row="8" Grid.Column="1" Margin="0,3"/>
+
+                                    <TextBlock Grid.Row="9" Grid.Column="0" Text="InstallerType" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox x:Name="OptInstallerType" Grid.Row="9" Grid.Column="1" Margin="0,3">
+                                        <ComboBoxItem Content="" IsSelected="True"/>
+                                        <ComboBoxItem Content="inno"/>
+                                        <ComboBoxItem Content="nsis"/>
+                                        <ComboBoxItem Content="burn"/>
+                                        <ComboBoxItem Content="msi"/>
+                                        <ComboBoxItem Content="portable"/>
+                                        <ComboBoxItem Content="archive"/>
+                                        <ComboBoxItem Content="script"/>
+                                    </ComboBox>
+
+                                    <TextBlock Grid.Row="10" Grid.Column="0" Text="Bin 路径" VerticalAlignment="Center" Margin="0,3"/>
+                                    <TextBox x:Name="OptBin" Grid.Row="10" Grid.Column="1" Margin="0,3"/>
+
+                                    <TextBlock Grid.Row="11" Grid.Column="0" Text="Shortcuts" VerticalAlignment="Center" Margin="0,3" ToolTip="格式: 路径=名称，多个用逗号分隔"/>
+                                    <TextBox x:Name="OptShortcuts" Grid.Row="11" Grid.Column="1" Margin="0,3" ToolTip="格式: 路径=名称，多个用逗号分隔"/>
+
+                                    <TextBlock Grid.Row="12" Grid.Column="0" Text="ExtractDir" VerticalAlignment="Center" Margin="0,3"/>
+                                    <TextBox x:Name="OptExtractDir" Grid.Row="12" Grid.Column="1" Margin="0,3"/>
+
+                                    <TextBlock Grid.Row="13" Grid.Column="0" Text="ExtractTo" VerticalAlignment="Center" Margin="0,3"/>
+                                    <TextBox x:Name="OptExtractTo" Grid.Row="13" Grid.Column="1" Text="app" Margin="0,3"/>
+
+                                    <TextBlock Grid.Row="14" Grid.Column="0" Text="Uninstaller" VerticalAlignment="Center" Margin="0,3"/>
+                                    <TextBox x:Name="OptUninstaller" Grid.Row="14" Grid.Column="1" Margin="0,3"/>
+                                </Grid>
+                            </Expander>
+
+                            <CheckBox x:Name="ChkNoHooks" Content="不写入 abyss 生命周期钩子 (-NoHooks)" Margin="0,0,0,10"/>
+
+                            <!-- Submit Options -->
+                            <Border Background="#F6F8FA" BorderBrush="#D0D7DE" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <TextBlock Text="提交设置" FontWeight="SemiBold" Foreground="#1F2328" Margin="0,0,0,6"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                        <TextBlock Text="模式:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <ComboBox x:Name="CmbMode" Width="160">
+                                            <ComboBoxItem Content="auto" IsSelected="True" Tag="auto"/>
+                                            <ComboBoxItem Content="direct" Tag="direct"/>
+                                            <ComboBoxItem Content="pr" Tag="pr"/>
+                                        </ComboBox>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal">
+                                        <CheckBox x:Name="ChkDryRun" Content="演练模式 (DryRun)" Margin="0,0,16,0"/>
+                                        <CheckBox x:Name="ChkNoSubmit" Content="仅保存不提交 (NoSubmit)"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Action Buttons -->
+                            <WrapPanel>
+                                <Button x:Name="BtnGeneratePreview" Content="生成并校验" Style="{StaticResource PrimaryButton}" Margin="0,0,8,6"/>
+                                <Button x:Name="BtnSaveOnly" Content="写入本地" Style="{StaticResource SecondaryButton}" Margin="0,0,8,6"/>
+                                <Button x:Name="BtnGenerateAndSubmit" Content="一键生成并推送" Style="{StaticResource PrimaryButton}" Margin="0,0,0,6"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- Right Preview -->
+                    <Grid Grid.Column="2">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="Manifest 预览" FontWeight="SemiBold" Foreground="#1F2328" VerticalAlignment="Center"/>
+                                <Border x:Name="PreviewStatusBadge" Background="#EAEEF2" CornerRadius="10" Padding="8,2" Margin="10,0,0,0">
+                                    <TextBlock x:Name="TxtPreviewStatus" Text="等待生成" FontSize="11" Foreground="#57606A"/>
+                                </Border>
+                            </StackPanel>
+                            <Button x:Name="BtnCopyPreview" Grid.Column="1" Content="复制 JSON" Style="{StaticResource SecondaryButton}"/>
+                        </Grid>
+                        <TextBox x:Name="TxtManifestPreview" Grid.Row="1"
+                                 FontFamily="Consolas, Microsoft YaHei Mono"
+                                 FontSize="12"
+                                 IsReadOnly="True"
+                                 AcceptsReturn="True"
+                                 VerticalScrollBarVisibility="Auto"
+                                 HorizontalScrollBarVisibility="Auto"
+                                 VerticalContentAlignment="Top"
+                                 Background="#FAFBFD"
+                                 Text="// 点击左侧「生成并校验」后在此预览生成的 JSON 内容"/>
+                    </Grid>
+                </Grid>
+            </TabItem>
+
+            <!-- Tab 2: Check & Submit Existing -->
+            <TabItem Header="  校验与提交  " Padding="10,6">
+                <Grid Margin="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="170"/>
+                    </Grid.RowDefinitions>
+
+                    <WrapPanel Grid.Row="0" Margin="0,0,0,8">
+                        <Button x:Name="BtnAddManifestFiles" Content="添加 manifest 文件..." Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnRemoveSelectedFiles" Content="移除选中" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnClearManifestFiles" Content="清空列表" Style="{StaticResource SecondaryButton}" Margin="0,0,16,0"/>
+                        <Button x:Name="BtnCheckSelected" Content="校验全部" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnSubmitSelected" Content="提交并推送" Style="{StaticResource PrimaryButton}"/>
+                    </WrapPanel>
+
+                    <DataGrid x:Name="DgSubmitFiles" Grid.Row="1" AutoGenerateColumns="False" CanUserAddRows="False"
+                              IsReadOnly="True" SelectionMode="Extended" Background="#FFFFFF"
+                              BorderBrush="#D0D7DE" BorderThickness="1" GridLinesVisibility="Horizontal"
+                              HorizontalGridLinesBrush="#EAEEF2" Margin="0,0,0,8" RowHeight="28">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="应用名" Binding="{Binding AppName}" Width="210"/>
+                            <DataGridTextColumn Header="版本" Binding="{Binding Version}" Width="110"/>
+                            <DataGridTextColumn Header="来源" Binding="{Binding Source}" Width="80"/>
+                            <DataGridTextColumn Header="校验状态" Binding="{Binding Status}" Width="130"/>
+                            <DataGridTextColumn Header="文件路径" Binding="{Binding Path}" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <TextBox x:Name="TxtCheckDetails" Grid.Row="2" FontFamily="Consolas, Microsoft YaHei Mono"
+                             FontSize="12" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                             VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
+                             Background="#FAFBFD" Text="选择文件并点击「校验全部」查看 JSON 与 checkver 详情。"/>
+                </Grid>
+            </TabItem>
+
+            <!-- Tab 3: Manage Bucket Apps -->
+            <TabItem Header="  应用管理  " Padding="10,6">
+                <Grid Margin="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0" Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="260"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="TxtAppSearch" Grid.Column="0" ToolTip="输入关键词过滤应用名、版本、来源或说明"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="8,0,0,0">
+                            <Button x:Name="BtnRefreshApps" Content="刷新列表" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"/>
+                            <Button x:Name="BtnSelectAllApps" Content="全选" Style="{StaticResource SecondaryButton}" Margin="0,0,6,0"/>
+                            <Button x:Name="BtnUnselectAllApps" Content="全不选" Style="{StaticResource SecondaryButton}"/>
+                        </StackPanel>
+                        <TextBlock x:Name="TxtAppCount" Grid.Column="2" Text="共 0 个应用" VerticalAlignment="Center" Margin="12,0,0,0" Foreground="#656D76"/>
+                        <Button x:Name="BtnDeleteApps" Grid.Column="3" Content="删除选中并提交" Style="{StaticResource DangerButton}"/>
+                    </Grid>
+
+                    <DataGrid x:Name="DgBucketApps" Grid.Row="1" AutoGenerateColumns="False" CanUserAddRows="False"
+                              Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1"
+                              GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EAEEF2" RowHeight="28">
+                        <DataGrid.Columns>
+                            <DataGridCheckBoxColumn Header="选" Binding="{Binding Selected, UpdateSourceTrigger=PropertyChanged}" Width="40"/>
+                            <DataGridTextColumn Header="应用名" Binding="{Binding Name}" IsReadOnly="True" Width="220"/>
+                            <DataGridTextColumn Header="版本" Binding="{Binding Version}" IsReadOnly="True" Width="130"/>
+                            <DataGridTextColumn Header="来源" Binding="{Binding Source}" IsReadOnly="True" Width="80"/>
+                            <DataGridTextColumn Header="发布者" Binding="{Binding Publisher}" IsReadOnly="True" Width="140"/>
+                            <DataGridTextColumn Header="说明" Binding="{Binding Description}" IsReadOnly="True" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </TabItem>
+        </TabControl>
+
+        <!-- Log Output -->
+        <Border Grid.Row="2" Background="#0D1117" CornerRadius="8" Padding="8" Margin="0,0,0,6">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <Grid Grid.Row="0" Margin="2,0,2,4">
+                    <TextBlock Text="运行日志" Foreground="#8B949E" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button x:Name="BtnCopyLog" Content="复制" FontSize="11" Padding="8,2" Margin="0,0,6,0" Background="#21262D" Foreground="#C9D1D9" BorderThickness="0" Cursor="Hand"/>
+                        <Button x:Name="BtnClearLog" Content="清空" FontSize="11" Padding="8,2" Background="#21262D" Foreground="#C9D1D9" BorderThickness="0" Cursor="Hand"/>
+                    </StackPanel>
+                </Grid>
+                <TextBox x:Name="TxtLog" Grid.Row="1"
+                         Background="#0D1117" Foreground="#E6EDF3" BorderThickness="0"
+                         FontFamily="Consolas, Microsoft YaHei Mono" FontSize="12"
+                         IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                         VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"/>
+            </Grid>
+        </Border>
+
+        <!-- Status Bar -->
+        <Grid Grid.Row="3">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="TxtFooterStatus" Grid.Column="0" Text="就绪" FontSize="12" Foreground="#656D76" VerticalAlignment="Center"/>
+            <ProgressBar x:Name="PbBusy" Grid.Column="1" Width="140" Height="10" IsIndeterminate="True" Visibility="Collapsed" VerticalAlignment="Center"/>
+        </Grid>
+    </Grid>
+</Window>

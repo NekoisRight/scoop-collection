@@ -1,4 +1,4 @@
-# Common helpers for manifest-maker
+﻿# Common helpers for manifest-maker
 
 $script:AppDir = Split-Path -Parent $PSScriptRoot
 $script:RepoRoot = Split-Path -Parent $script:AppDir
@@ -6,36 +6,54 @@ $script:AutoYes = $false
 $script:IsDryRun = $false
 $script:CachedGitHubToken = $null
 $script:GitHubTokenLoaded = $false
+$script:LogCallback = $null
+$script:SharedHttpClient = $null
+
+function Invoke-LogCallback {
+    param(
+        [string]$Level,
+        [string]$Text
+    )
+    if ($script:LogCallback) {
+        try { & $script:LogCallback $Level $Text } catch { }
+    }
+}
 
 function Write-Title {
     param([string]$Text)
     Write-Host ''
     Write-Host "== $Text ==" -ForegroundColor Cyan
+    Invoke-LogCallback 'title' $Text
 }
 
 function Write-Step {
     param([string]$Text)
     Write-Host "-> $Text" -ForegroundColor Cyan
+    Invoke-LogCallback 'step' $Text
 }
 
 function Write-Info {
     param([string]$Text)
     Write-Host $Text -ForegroundColor Gray
+    Invoke-LogCallback 'info' $Text
 }
 
 function Write-Ok {
     param([string]$Text)
     Write-Host "[OK] $Text" -ForegroundColor Green
+    Invoke-LogCallback 'ok' $Text
 }
 
 function Write-WarnMsg {
     param([string]$Text)
     Write-Host "[!] $Text" -ForegroundColor Yellow
+    Invoke-LogCallback 'warn' $Text
 }
 
 function Write-ErrorMsg {
     param([string]$Text)
     Write-Host "[x] $Text" -ForegroundColor Red
+    Invoke-LogCallback 'error' $Text
 }
 
 function Format-Size {
@@ -296,6 +314,11 @@ function ConvertTo-SpdxLicense {
     return 'Unknown'
 }
 
+function Reset-GitHubTokenCache {
+    $script:CachedGitHubToken = $null
+    $script:GitHubTokenLoaded = $false
+}
+
 function Get-GitHubToken {
     if ($script:GitHubTokenLoaded) { return $script:CachedGitHubToken }
     $script:GitHubTokenLoaded = $true
@@ -306,10 +329,17 @@ function Get-GitHubToken {
             return $script:CachedGitHubToken
         }
     }
-    $gh = Get-Command gh -ErrorAction SilentlyContinue
-    if ($gh) {
+    $ghPath = $null
+    if (Get-Command Get-GhExe -ErrorAction SilentlyContinue) {
+        $ghPath = Get-GhExe
+    }
+    else {
+        $gh = Get-Command gh -ErrorAction SilentlyContinue
+        if ($gh) { $ghPath = $gh.Source }
+    }
+    if ($ghPath) {
         try {
-            $out = & $gh.Source auth token 2>$null
+            $out = & $ghPath auth token 2>$null
             if ($LASTEXITCODE -eq 0 -and $out) {
                 $script:CachedGitHubToken = (($out | Select-Object -First 1) -as [string]).Trim()
             }
@@ -377,22 +407,46 @@ function Invoke-GitHubRest {
     return ($r.Content | ConvertFrom-Json)
 }
 
-function Get-UrlPrefixBytes {
-    param(
-        [string]$Url,
-        [int]$MaxBytes = 1048576
-    )
-    $client = $null
-    try {
+function Get-SharedHttpClient {
+    if (-not $script:SharedHttpClient) {
         $handler = [System.Net.Http.HttpClientHandler]::new()
         $handler.AllowAutoRedirect = $true
         $client = [System.Net.Http.HttpClient]::new($handler)
-        $client.Timeout = [TimeSpan]::FromSeconds(30)
+        $client.Timeout = [TimeSpan]::FromSeconds(45)
+        $script:SharedHttpClient = $client
+    }
+    return $script:SharedHttpClient
+}
+
+function Get-UrlRangeBytes {
+    param(
+        [string]$Url,
+        [int]$MaxBytes = 1048576,
+        [switch]$FromEnd,
+        [long]$TotalSize = 0
+    )
+    $resp = $null
+    $stream = $null
+    $ms = $null
+    try {
+        $client = Get-SharedHttpClient
         $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Url)
-        $req.Headers.Range = [System.Net.Http.Headers.RangeHeaderValue]::new(0, $MaxBytes - 1)
+        if ($FromEnd) {
+            # GitHub's asset CDN rejects suffix ranges ("bytes=-N" -> 501), so ask for an explicit range when size is known.
+            $range = if ($TotalSize -gt 0) { "bytes=$([Math]::Max(0, $TotalSize - $MaxBytes))-$($TotalSize - 1)" } else { "bytes=-$MaxBytes" }
+            [void]$req.Headers.TryAddWithoutValidation('Range', $range)
+        }
+        else {
+            $req.Headers.Range = [System.Net.Http.Headers.RangeHeaderValue]::new(0, $MaxBytes - 1)
+        }
         [void]$req.Headers.TryAddWithoutValidation('User-Agent', 'manifest-maker/1.0')
         $resp = $client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
-        if (-not $resp.IsSuccessStatusCode) { return $null }
+        if ($FromEnd) {
+            if ([int]$resp.StatusCode -ne 206) { return $null }
+        }
+        else {
+            if (-not $resp.IsSuccessStatusCode) { return $null }
+        }
         $stream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
         $ms = [System.IO.MemoryStream]::new()
         $buffer = [byte[]]::new(65536)
@@ -403,15 +457,45 @@ function Get-UrlPrefixBytes {
             $ms.Write($buffer, 0, $read)
             $total += $read
         }
-        $stream.Dispose()
         return , $ms.ToArray()
     }
     catch {
         return $null
     }
     finally {
-        if ($client) { $client.Dispose() }
+        if ($stream) { $stream.Dispose() }
+        if ($resp) { $resp.Dispose() }
+        if ($ms) { $ms.Dispose() }
     }
+}
+
+function Get-UrlPrefixBytes {
+    param(
+        [string]$Url,
+        [int]$MaxBytes = 1048576
+    )
+    return Get-UrlRangeBytes -Url $Url -MaxBytes $MaxBytes
+}
+
+function ConvertTo-ManifestShortcuts {
+    param(
+        [string]$Spec,
+        $DefaultBin = $null
+    )
+    $shortcuts = [System.Collections.Generic.List[object]]::new()
+    if ([string]::IsNullOrWhiteSpace($Spec)) { return $shortcuts }
+    foreach ($item in ($Spec -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+        if ($item -match '^(.+?)=(.+)$') {
+            $shortcuts.Add([object[]]@($Matches[1].Trim(), $Matches[2].Trim()))
+        }
+        elseif ($DefaultBin -is [string] -and $DefaultBin) {
+            $shortcuts.Add([object[]]@($DefaultBin, $item))
+        }
+        else {
+            Write-WarnMsg "快捷方式 '$item' 缺少路径（格式 路径=名称），已跳过。"
+        }
+    }
+    return $shortcuts
 }
 
 function Get-RemoteFileName {
