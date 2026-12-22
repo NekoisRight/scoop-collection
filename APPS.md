@@ -2,7 +2,7 @@
 
 > 本文件由 [`script/update-readme.ps1`](script/update-readme.ps1) 根据 `bucket/` 下的清单自动生成，请勿手动修改。
 
-共 **7** 个应用。
+共 **8** 个应用。
 
 | 应用 | 说明 |
 | --- | --- |
@@ -12,4 +12,5 @@
 | `Dyang886.GameCheatsManager` | Easily download and manage single-player game cheats for your convenience |
 | `JanDeDobbeleer.OhMyPosh` | 适用于任何 shell 的提示主题引擎 \| A prompt theme engine for any shell |
 | `Predidit.Kazumi` | 基于自定义规则的动漫番剧采集软件 \| A custom rule based anime collection APP |
+| `RayLea.Argus` | 现代 Windows 任务管理器 · A modern task manager for Windows, built with Rust and GPUI Kit. |
 | `zTools.zTools` | 一个高性能、可扩展的应用启动器和插件平台 \| A High-Performance, Extensible Application Launcher and Plugin Platform |
