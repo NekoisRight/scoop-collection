@@ -1,5 +1,5 @@
 {
-    "version": "2.1.352",
+    "version": "2.1.356",
     "description": "在终端中直接释放 Claude 的强大功能 | Unleash Claude's raw power directly in your terminal",
     "homepage": "https://www.anthropic.com/claude-code",
     "license": {
@@ -7,8 +7,8 @@
     },
     "architecture": {
         "64bit": {
-            "url": "https://downloads.claude.ai/claude-code-releases/2.1.352/win32-x64/claude.exe",
-            "hash": "4302cbd6697cfa9e0d91c268092968c0b1b0b4e4a3865000d87e0d8c8381a7e7"
+            "url": "https://downloads.claude.ai/claude-code-releases/2.1.356/win32-x64/claude.exe",
+            "hash": "3b0d13887fd48acda609da307745b241e334b613016ac55eb976f87202e48bd5"
         }
     },
     "extract_to": "app",
