@@ -124,42 +124,43 @@ function Get-WingetYamlField {
     return $null
 }
 
-function New-WingetManifest {
+function Get-WingetPackageProbe {
     param(
         [string]$PackageId,
-        [hashtable]$Options
+        [string]$Version = '',
+        [ValidateSet('portable', 'installer')]
+        [string]$Prefer = 'portable'
     )
     Ensure-YamlModule
     $id = $PackageId.Trim()
     if ($id -notmatch '^[A-Za-z0-9][A-Za-z0-9._\-]+$') { throw "无效的 winget 包 ID: $PackageId" }
-    Write-Step "解析 winget 包: $id"
+    Write-Step "探测 winget 包资源: $id"
     $resolved = Resolve-WingetPackagePath -PackageId $id
     $canonicalId = $resolved.CanonicalId
 
     $versionEntries = Get-WingetDirEntries -Path $resolved.Path
     $versions = @($versionEntries | Where-Object { $_.type -eq 'dir' -and $_.name -match '^\d' } | ForEach-Object { $_.name })
     if ($versions.Count -eq 0) { throw "winget 包 $canonicalId 没有可用版本" }
-    $version = Select-LatestVersion -Versions $versions
-    if ($Options.Version) {
-        $wanted = [string]$Options.Version
-        if ($versions -notcontains $wanted) { throw "winget 包 $canonicalId 不存在版本 $wanted" }
-        $version = $wanted
+    $ver = Select-LatestVersion -Versions $versions
+    if ($Version) {
+        if ($versions -notcontains $Version) { throw "winget 包 $canonicalId 不存在版本 $Version" }
+        $ver = $Version
     }
-    Write-Step "最新版本: $version"
 
-    $versionPath = "$($resolved.Path)/$version"
+    $versionPath = "$($resolved.Path)/$ver"
     $files = Get-WingetDirEntries -Path $versionPath
     $installerFile = $files | Where-Object { $_.name -ieq "$canonicalId.installer.yaml" } | Select-Object -First 1
     if (-not $installerFile) {
         $installerFile = $files | Where-Object { $_.name -match '\.installer\.ya?ml$' } | Select-Object -First 1
     }
-    if (-not $installerFile) { throw "找不到 $canonicalId $version 的 installer.yaml" }
+    if (-not $installerFile) { throw "找不到 $canonicalId $ver 的 installer.yaml" }
 
     $installerYamlText = Invoke-GitHubRest -Endpoint ("repos/microsoft/winget-pkgs/contents/$versionPath/$($installerFile.name)") -Raw
     $installerInfo = ConvertFrom-Yaml $installerYamlText
-    if (-not $installerInfo) { throw '解析 installer.yaml 失败' }
+    $installers = @(Get-WingetYamlField $installerInfo 'Installers' | Where-Object { $_ })
+    if ($installers.Count -eq 0) { throw "$canonicalId $ver 的 installer.yaml 中没有安装程序" }
 
-    # Locale files: only fetch zh-CN and en-US to avoid unnecessary GitHub API calls.
+    # Prefetch zh-CN / en-US / default locale once during probe so Step 2 makes zero extra API calls
     $localeData = @{}
     $wantedLocales = @('zh-CN', 'en-US')
     foreach ($lf in ($files | Where-Object { $_.name -match '\.locale\.([A-Za-z0-9-]+)\.ya?ml$' })) {
@@ -180,6 +181,120 @@ function New-WingetManifest {
         }
         catch { }
     }
+
+    $topType = [string](Get-WingetYamlField $installerInfo 'InstallerType')
+    $extList = @($installers | ForEach-Object { Get-WingetUrlExt ([string](Get-WingetYamlField $_ 'InstallerUrl')) } | Where-Object { $_ } | Select-Object -Unique)
+    $prefOrder = if ($Prefer -eq 'installer') { @('exe', 'msi', 'msixbundle', 'msix', 'appx', 'zip') } else { @('zip', 'exe', 'msi', 'msixbundle', 'msix', 'appx') }
+    $recExt = ''
+    foreach ($pref in $prefOrder) {
+        if ($extList -contains $pref) { $recExt = $pref; break }
+    }
+    if (-not $recExt -and $extList.Count -gt 0) { $recExt = $extList[0] }
+
+    $items = [System.Collections.Generic.List[object]]::new()
+    foreach ($inst in $installers) {
+        $url = [string](Get-WingetYamlField $inst 'InstallerUrl')
+        $ext = Get-WingetUrlExt $url
+        $instType = [string](Get-WingetYamlField $inst 'InstallerType')
+        if (-not $instType) { $instType = $topType }
+        $keyInfo = Get-WingetInstallerKey -InstallerInfo $installerInfo -Installer $inst
+        $fileName = Get-RemoteFileName $url
+        $isRec = ($ext -eq $recExt)
+        $items.Add([pscustomobject]@{
+                Selected    = $isRec
+                Name        = $fileName
+                Arch        = $keyInfo.Arch
+                KindHint    = "$instType (.$ext / $($keyInfo.Scope))"
+                SizeText    = '-'
+                Recommended = if ($isRec) { '推荐' } else { '' }
+                IsWindows   = $true
+                Ext         = $ext
+            })
+    }
+    return [pscustomobject]@{
+        Source     = 'winget'
+        Target     = $canonicalId
+        Version    = $ver
+        Tag        = $ver
+        Items      = $items.ToArray()
+        Prefetched = [pscustomobject]@{
+            Resolved      = $resolved
+            Version       = $ver
+            InstallerInfo = $installerInfo
+            LocaleData    = $localeData
+            DefaultLocale = $defaultLocale
+        }
+    }
+}
+
+function New-WingetManifest {
+    param(
+        [string]$PackageId,
+        [hashtable]$Options
+    )
+    $pre = if ($Options -and $Options.ContainsKey('Prefetched')) { $Options['Prefetched'] } else { $null }
+    if ($pre -and $pre.Resolved -and $pre.InstallerInfo) {
+        $resolved = $pre.Resolved
+        $canonicalId = $resolved.CanonicalId
+        $version = [string]$pre.Version
+        $installerInfo = $pre.InstallerInfo
+        $localeData = if ($pre.LocaleData) { $pre.LocaleData } else { @{} }
+        $defaultLocale = $pre.DefaultLocale
+        Write-Step "复用已探测信息生成 manifest: $canonicalId $version"
+    }
+    else {
+        Ensure-YamlModule
+        $id = $PackageId.Trim()
+        if ($id -notmatch '^[A-Za-z0-9][A-Za-z0-9._\-]+$') { throw "无效的 winget 包 ID: $PackageId" }
+        Write-Step "解析 winget 包: $id"
+        $resolved = Resolve-WingetPackagePath -PackageId $id
+        $canonicalId = $resolved.CanonicalId
+
+        $versionEntries = Get-WingetDirEntries -Path $resolved.Path
+        $versions = @($versionEntries | Where-Object { $_.type -eq 'dir' -and $_.name -match '^\d' } | ForEach-Object { $_.name })
+        if ($versions.Count -eq 0) { throw "winget 包 $canonicalId 没有可用版本" }
+        $version = Select-LatestVersion -Versions $versions
+        if ($Options.Version) {
+            $wanted = [string]$Options.Version
+            if ($versions -notcontains $wanted) { throw "winget 包 $canonicalId 不存在版本 $wanted" }
+            $version = $wanted
+        }
+        Write-Step "最新版本: $version"
+
+        $versionPath = "$($resolved.Path)/$version"
+        $files = Get-WingetDirEntries -Path $versionPath
+        $installerFile = $files | Where-Object { $_.name -ieq "$canonicalId.installer.yaml" } | Select-Object -First 1
+        if (-not $installerFile) {
+            $installerFile = $files | Where-Object { $_.name -match '\.installer\.ya?ml$' } | Select-Object -First 1
+        }
+        if (-not $installerFile) { throw "找不到 $canonicalId $version 的 installer.yaml" }
+
+        $installerYamlText = Invoke-GitHubRest -Endpoint ("repos/microsoft/winget-pkgs/contents/$versionPath/$($installerFile.name)") -Raw
+        $installerInfo = ConvertFrom-Yaml $installerYamlText
+        if (-not $installerInfo) { throw '解析 installer.yaml 失败' }
+
+        # Locale files: only fetch zh-CN and en-US to avoid unnecessary GitHub API calls.
+        $localeData = @{}
+        $wantedLocales = @('zh-CN', 'en-US')
+        foreach ($lf in ($files | Where-Object { $_.name -match '\.locale\.([A-Za-z0-9-]+)\.ya?ml$' })) {
+            $lang = [regex]::Match($lf.name, '\.locale\.([A-Za-z0-9-]+)\.ya?ml$').Groups[1].Value
+            if ($wantedLocales -notcontains $lang) { continue }
+            try {
+                $text = Invoke-GitHubRest -Endpoint ("repos/microsoft/winget-pkgs/contents/$versionPath/$($lf.name)") -Raw
+                $localeData[$lang] = ConvertFrom-Yaml $text
+            }
+            catch { }
+        }
+        $defaultLocale = $null
+        $defaultFile = $files | Where-Object { $_.name -ieq "$canonicalId.yaml" } | Select-Object -First 1
+        if ($defaultFile) {
+            try {
+                $text = Invoke-GitHubRest -Endpoint ("repos/microsoft/winget-pkgs/contents/$versionPath/$($defaultFile.name)") -Raw
+                $defaultLocale = ConvertFrom-Yaml $text
+            }
+            catch { }
+        }
+    }
     $zh = $localeData['zh-CN']
     $en = $localeData['en-US']
     if (-not $en -and $defaultLocale) { $en = $defaultLocale }
@@ -195,6 +310,7 @@ function New-WingetManifest {
     $installerType = $installerType.ToLowerInvariant()
 
     # Determine which extensions are available.
+    $prefer = if ($Options.Prefer -in 'portable', 'installer') { [string]$Options.Prefer } else { 'portable' }
     $extList = @($installers | ForEach-Object { Get-WingetUrlExt ([string](Get-WingetYamlField $_ 'InstallerUrl')) } | Where-Object { $_ } | Select-Object -Unique)
     $ext = ''
     if ($Options.Ext) {
@@ -202,7 +318,8 @@ function New-WingetManifest {
         if ($extList -notcontains $ext) { throw "该包没有扩展名为 .$ext 的安装程序（可用: $($extList -join ', ')）" }
     }
     else {
-        foreach ($pref in 'exe', 'msi', 'msixbundle', 'msix', 'appx', 'zip') {
+        $prefOrder = if ($prefer -eq 'installer') { @('exe', 'msi', 'msixbundle', 'msix', 'appx', 'zip') } else { @('zip', 'exe', 'msi', 'msixbundle', 'msix', 'appx') }
+        foreach ($pref in $prefOrder) {
             if ($extList -contains $pref) { $ext = $pref; break }
         }
         if (-not $ext) { $ext = $extList[0] }
@@ -328,6 +445,9 @@ function New-WingetManifest {
     $extractDir = if ($Options.ContainsKey('ExtractDir')) { [string]$Options.ExtractDir } else { '' }
     $bin = if ($Options.ContainsKey('Bin')) { [string]$Options.Bin } else { '' }
     $shortcutSpec = if ($Options.ContainsKey('Shortcuts')) { [string]$Options.Shortcuts } else { '' }
+    $linkSpec = if ($Options.ContainsKey('Link')) { [string]$Options.Link } else { '' }
+    $cleanupSpec = if ($Options.ContainsKey('Cleanup')) { [string]$Options.Cleanup } else { '' }
+    $persistSpec = if ($Options.ContainsKey('Persist')) { [string]$Options.Persist } else { '' }
     $uninstaller = if ($Options.ContainsKey('Uninstaller')) { [string]$Options.Uninstaller } else { '' }
 
     $kind = switch ($installerType) {
@@ -409,6 +529,12 @@ function New-WingetManifest {
         $shortcuts = ConvertTo-ManifestShortcuts -Spec $shortcutSpec -DefaultBin $bin
         if ($shortcuts.Count -gt 0) { $manifest.shortcuts = $shortcuts }
     }
+    $persistVal = ConvertTo-ManifestStringOrArray -Spec $persistSpec
+    if ($null -ne $persistVal) { $manifest.persist = $persistVal }
+    $linkVal = ConvertTo-ManifestStringOrArray -Spec $linkSpec
+    if ($null -ne $linkVal) { $manifest.link = $linkVal }
+    $cleanupVal = ConvertTo-ManifestStringOrArray -Spec $cleanupSpec
+    if ($null -ne $cleanupVal) { $manifest.cleanup = $cleanupVal }
 
     $hooks = Get-AbyssHooks -UseHooks $useHooks -Kind $kind -Uninstaller $uninstaller
     foreach ($k in $hooks.Keys) { $manifest[$k] = $hooks[$k] }

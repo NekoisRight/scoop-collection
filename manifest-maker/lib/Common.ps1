@@ -477,6 +477,15 @@ function Get-UrlPrefixBytes {
     return Get-UrlRangeBytes -Url $Url -MaxBytes $MaxBytes
 }
 
+function ConvertTo-ManifestStringOrArray {
+    param([string]$Spec)
+    if ([string]::IsNullOrWhiteSpace($Spec)) { return $null }
+    $items = @($Spec -split '[,;\r\n]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($items.Count -eq 0) { return $null }
+    if ($items.Count -eq 1) { return [string]$items[0] }
+    return [string[]]$items
+}
+
 function ConvertTo-ManifestShortcuts {
     param(
         [string]$Spec,

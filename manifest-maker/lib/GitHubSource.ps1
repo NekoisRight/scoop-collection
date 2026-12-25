@@ -34,25 +34,96 @@ function Test-GitHubWindowsAsset {
     return $false
 }
 
-function Get-GitHubAssetPriority {
+function Get-GitHubAssetKindHint {
     param([string]$Name)
-    $ext = [System.IO.Path]::GetExtension(($Name -replace '#/.*$', '')).ToLowerInvariant()
+    if (-not (Test-GitHubWindowsAsset $Name)) { return '非 Windows / 忽略' }
+    $clean = $Name -replace '#/.*$', ''
+    $ext = [System.IO.Path]::GetExtension($clean).ToLowerInvariant()
     switch ($ext) {
-        '.exe' { return 1 }
-        '.msi' { return 2 }
-        '.zip' { return 3 }
-        '.7z' { return 4 }
-        '.msix' { return 5 }
-        '.msixbundle' { return 5 }
-        '.appx' { return 5 }
-        '.appxbundle' { return 5 }
-        '.ps1' { return 6 }
-        default { return 9 }
+        '.zip' {
+            if ($clean -match '(?i)portable') { return '压缩包 (便携)' }
+            return '压缩包 (.zip)'
+        }
+        '.7z' {
+            if ($clean -match '(?i)portable') { return '压缩包 (便携)' }
+            return '压缩包 (.7z)'
+        }
+        '.exe' {
+            if ($clean -match '(?i)(setup|install|nsis|inno)') { return '安装程序 (.exe)' }
+            if ($clean -match '(?i)portable') { return '便携程序 (.exe)' }
+            return '可执行文件 (.exe)'
+        }
+        '.msi' { return '安装程序 (.msi)' }
+        '.msix' { return 'MSIX 包' }
+        '.msixbundle' { return 'MSIX 包' }
+        '.appx' { return 'AppX 包' }
+        '.appxbundle' { return 'AppX 包' }
+        '.ps1' { return '脚本 (.ps1)' }
+        '.bat' { return '脚本 (.bat)' }
+        '.cmd' { return '脚本 (.cmd)' }
+        default { return "其他 ($ext)" }
+    }
+}
+
+function Get-GitHubAssetPriority {
+    param(
+        [string]$Name,
+        [ValidateSet('portable', 'installer')]
+        [string]$Prefer = 'portable'
+    )
+    $clean = $Name -replace '#/.*$', ''
+    $ext = [System.IO.Path]::GetExtension($clean).ToLowerInvariant()
+    $isPortableName = ($clean -match '(?i)portable')
+    $isInstallerName = ($clean -match '(?i)(setup|install|nsis|inno)')
+
+    if ($Prefer -eq 'installer') {
+        switch ($ext) {
+            '.exe' {
+                if ($isInstallerName) { return 10 }
+                if ($isPortableName) { return 35 }
+                return 25
+            }
+            '.msi' { return 20 }
+            '.zip' { return 40 }
+            '.7z' { return 41 }
+            '.msix' { return 50 }
+            '.msixbundle' { return 50 }
+            '.appx' { return 50 }
+            '.appxbundle' { return 50 }
+            '.ps1' { return 60 }
+            '.bat' { return 61 }
+            '.cmd' { return 61 }
+            default { return 99 }
+        }
+    }
+
+    # Default: portable / archive first (Scoop style)
+    switch ($ext) {
+        '.zip' { if ($isPortableName) { return 10 } else { return 20 } }
+        '.7z' { if ($isPortableName) { return 11 } else { return 21 } }
+        '.exe' {
+            if ($isPortableName) { return 30 }
+            if ($isInstallerName) { return 50 }
+            return 40
+        }
+        '.msi' { return 60 }
+        '.msix' { return 70 }
+        '.msixbundle' { return 70 }
+        '.appx' { return 70 }
+        '.appxbundle' { return 70 }
+        '.ps1' { return 80 }
+        '.bat' { return 81 }
+        '.cmd' { return 81 }
+        default { return 99 }
     }
 }
 
 function Get-GitHubRecommendedAssets {
-    param([object[]]$Assets)
+    param(
+        [object[]]$Assets,
+        [ValidateSet('portable', 'installer')]
+        [string]$Prefer = 'portable'
+    )
     $groups = [ordered]@{
         '64bit' = [System.Collections.Generic.List[object]]::new()
         '32bit' = [System.Collections.Generic.List[object]]::new()
@@ -67,10 +138,75 @@ function Get-GitHubRecommendedAssets {
     foreach ($arch in '64bit', '32bit', 'arm64') {
         $list = $groups[$arch]
         if ($list.Count -eq 0) { continue }
-        $best = $list | Sort-Object @{ Expression = { Get-GitHubAssetPriority $_.name } }, @{ Expression = { $_.name } } | Select-Object -First 1
+        $best = $list | Sort-Object @{ Expression = { Get-GitHubAssetPriority -Name $_.name -Prefer $Prefer } }, @{ Expression = { $_.name } } | Select-Object -First 1
         $selected.Add($best)
     }
     return $selected.ToArray()
+}
+
+function Get-GitHubReleaseProbe {
+    param(
+        [string]$Repo,
+        [string]$Tag = '',
+        [ValidateSet('portable', 'installer')]
+        [string]$Prefer = 'portable'
+    )
+    $repoSlug = ConvertTo-GitHubRepoSlug $Repo
+    Write-Step "探测仓库与 Release 信息: $repoSlug"
+    $repoInfo = Invoke-GitHubRest -Endpoint "repos/$repoSlug"
+    if ($Tag) {
+        $release = Invoke-GitHubRest -Endpoint ("repos/{0}/releases/tags/{1}" -f $repoSlug, [uri]::EscapeDataString($Tag))
+    }
+    else {
+        try {
+            $release = Invoke-GitHubRest -Endpoint "repos/$repoSlug/releases/latest"
+        }
+        catch {
+            throw "无法获取 $repoSlug 的最新 Release（可能尚未发布正式版本）。`n$($_.Exception.Message)"
+        }
+    }
+    $tagName = [string]$release.tag_name
+    $version = ConvertTo-CleanVersion $tagName
+    if ([string]::IsNullOrWhiteSpace($version)) { $version = $tagName }
+    $assets = @($release.assets)
+    if ($assets.Count -eq 0) { throw "Release $tagName 不包含任何资源文件" }
+
+    $recommended = @(Get-GitHubRecommendedAssets -Assets $assets -Prefer $Prefer)
+    $recNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($r in $recommended) { [void]$recNames.Add([string]$r.name) }
+
+    $items = [System.Collections.Generic.List[object]]::new()
+    foreach ($a in $assets) {
+        $isWin = Test-GitHubWindowsAsset ([string]$a.name)
+        $isRec = $recNames.Contains([string]$a.name)
+        $items.Add([pscustomobject]@{
+                Selected    = $isRec
+                Name        = [string]$a.name
+                Arch        = if ($isWin) { Get-GitHubAssetArch ([string]$a.name) } else { '-' }
+                KindHint    = Get-GitHubAssetKindHint ([string]$a.name)
+                SizeText    = Format-Size ([long]$a.size)
+                Recommended = if ($isRec) { '推荐' } elseif ($isWin) { '' } else { '非Win' }
+                IsWindows   = $isWin
+                Ext         = [System.IO.Path]::GetExtension(([string]$a.name)).TrimStart('.').ToLowerInvariant()
+            })
+    }
+    # Show Windows assets first, sorted by priority, then non-Windows assets
+    $ordered = @(
+        ($items | Where-Object { $_.IsWindows } | Sort-Object @{ Expression = { Get-GitHubAssetPriority -Name $_.Name -Prefer $Prefer } }, @{ Expression = { $_.Name } })
+        ($items | Where-Object { -not $_.IsWindows } | Sort-Object Name)
+    )
+    return [pscustomobject]@{
+        Source     = 'github'
+        Target     = $repoSlug
+        Version    = $version
+        Tag        = $tagName
+        Items      = $ordered
+        Prefetched = [pscustomobject]@{
+            RepoSlug = $repoSlug
+            RepoInfo = $repoInfo
+            Release  = $release
+        }
+    }
 }
 
 function Get-AssetBySelector {
@@ -273,20 +409,29 @@ function New-GitHubManifest {
         [string]$Repo,
         [hashtable]$Options
     )
-    $repoSlug = ConvertTo-GitHubRepoSlug $Repo
-    Write-Step "获取仓库信息: $repoSlug"
-    $repoInfo = Invoke-GitHubRest -Endpoint "repos/$repoSlug"
-    Write-Step '获取 Release 信息'
-    $tag = [string]$Options.Tag
-    if ($tag) {
-        $release = Invoke-GitHubRest -Endpoint ("repos/{0}/releases/tags/{1}" -f $repoSlug, [uri]::EscapeDataString($tag))
+    $pre = if ($Options -and $Options.ContainsKey('Prefetched')) { $Options['Prefetched'] } else { $null }
+    if ($pre -and $pre.RepoInfo -and $pre.Release) {
+        $repoSlug = [string]$pre.RepoSlug
+        $repoInfo = $pre.RepoInfo
+        $release = $pre.Release
+        Write-Step "复用已探测信息生成 manifest: $repoSlug"
     }
     else {
-        try {
-            $release = Invoke-GitHubRest -Endpoint "repos/$repoSlug/releases/latest"
+        $repoSlug = ConvertTo-GitHubRepoSlug $Repo
+        Write-Step "获取仓库信息: $repoSlug"
+        $repoInfo = Invoke-GitHubRest -Endpoint "repos/$repoSlug"
+        Write-Step '获取 Release 信息'
+        $tag = [string]$Options.Tag
+        if ($tag) {
+            $release = Invoke-GitHubRest -Endpoint ("repos/{0}/releases/tags/{1}" -f $repoSlug, [uri]::EscapeDataString($tag))
         }
-        catch {
-            throw "无法获取 $repoSlug 的最新 Release（可能尚未发布正式版本）。可使用 -Tag <tag> 指定标签。`n$($_.Exception.Message)"
+        else {
+            try {
+                $release = Invoke-GitHubRest -Endpoint "repos/$repoSlug/releases/latest"
+            }
+            catch {
+                throw "无法获取 $repoSlug 的最新 Release（可能尚未发布正式版本）。可使用 -Tag <tag> 指定标签。`n$($_.Exception.Message)"
+            }
         }
     }
     $tag = [string]$release.tag_name
@@ -323,11 +468,12 @@ function New-GitHubManifest {
     $homepage = if ($Options.Homepage) { [string]$Options.Homepage } elseif ($interactive) { Read-Input -Prompt '主页' -Default $defaultHomepage } else { $defaultHomepage }
     $license = if ($Options.License) { ConvertTo-SpdxLicense ([string]$Options.License) } elseif ($interactive) { ConvertTo-SpdxLicense (Read-Input -Prompt '许可证 (SPDX)' -Default $defaultLicense) } else { $defaultLicense }
 
+    $prefer = if ($Options.Prefer -in 'portable', 'installer') { [string]$Options.Prefer } else { 'portable' }
     if ($interactive) { Show-GitHubAssets -Assets $assets }
     $assetSpec = [string]$Options.Asset
     if (-not $assetSpec) {
         if ($interactive) {
-            $recommended = Get-GitHubRecommendedAssets $assets
+            $recommended = Get-GitHubRecommendedAssets -Assets $assets -Prefer $prefer
             $recNames = @()
             foreach ($a in $recommended) {
                 $recNames += [string]([array]::IndexOf($assets, $a) + 1)
@@ -339,7 +485,7 @@ function New-GitHubManifest {
             $assetSpec = Read-Input -Prompt '选择资源' -Default $defaultSel
         }
         else {
-            $recommended = Get-GitHubRecommendedAssets $assets
+            $recommended = Get-GitHubRecommendedAssets -Assets $assets -Prefer $prefer
             $recNames = @()
             foreach ($a in $recommended) { $recNames += $a.name }
             $assetSpec = $recNames -join ','
@@ -352,6 +498,9 @@ function New-GitHubManifest {
     $extractDir = if ($Options.ContainsKey('ExtractDir')) { [string]$Options.ExtractDir } else { '' }
     $bin = if ($Options.ContainsKey('Bin')) { [string]$Options.Bin } else { '' }
     $shortcutSpec = if ($Options.ContainsKey('Shortcuts')) { [string]$Options.Shortcuts } else { '' }
+    $linkSpec = if ($Options.ContainsKey('Link')) { [string]$Options.Link } else { '' }
+    $cleanupSpec = if ($Options.ContainsKey('Cleanup')) { [string]$Options.Cleanup } else { '' }
+    $persistSpec = if ($Options.ContainsKey('Persist')) { [string]$Options.Persist } else { '' }
     $uninstaller = if ($Options.ContainsKey('Uninstaller')) { [string]$Options.Uninstaller } else { '' }
     $installerKindOverride = if ($Options.ContainsKey('InstallerType')) { [string]$Options.InstallerType } else { '' }
     $extractTo = if ($Options.ContainsKey('ExtractTo') -and $Options.ExtractTo -ne $null) { [string]$Options.ExtractTo } else { 'app' }
@@ -454,6 +603,12 @@ function New-GitHubManifest {
             $shortcuts = ConvertTo-ManifestShortcuts -Spec $shortcutSpec -DefaultBin $bin
             if ($shortcuts.Count -gt 0) { $manifest.shortcuts = $shortcuts }
         }
+        $persistVal = ConvertTo-ManifestStringOrArray -Spec $persistSpec
+        if ($null -ne $persistVal) { $manifest.persist = $persistVal }
+        $linkVal = ConvertTo-ManifestStringOrArray -Spec $linkSpec
+        if ($null -ne $linkVal) { $manifest.link = $linkVal }
+        $cleanupVal = ConvertTo-ManifestStringOrArray -Spec $cleanupSpec
+        if ($null -ne $cleanupVal) { $manifest.cleanup = $cleanupVal }
 
         $hooks = Get-AbyssHooks -UseHooks $useHooks -Kind $kind -Uninstaller $uninstaller
         foreach ($k in $hooks.Keys) { $manifest[$k] = $hooks[$k] }

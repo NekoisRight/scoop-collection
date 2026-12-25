@@ -17,7 +17,6 @@ if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
 Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
 Add-Type -AssemblyName WindowsBase
-Add-Type -AssemblyName System.Windows.Forms
 
 $script:GuiRoot = $PSScriptRoot
 . "$PSScriptRoot\lib\Common.ps1"
@@ -52,14 +51,19 @@ foreach ($node in $xmlDoc.SelectNodes('//*[@x:Name]', $nsMgr)) {
 
 # State
 $script:LastGeneratedItems = [System.Collections.Generic.List[object]]::new()
-$script:SubmitFiles = [System.Collections.ObjectModel.ObservableCollection[object]]::new()
+$script:LastSavedItems = [System.Collections.Generic.List[object]]::new()
+$script:CanCreateManifest = $false
+$script:CanWriteLocal = $false
+$script:CanPushGenerated = $false
+$script:ProbedResults = [System.Collections.ObjectModel.ObservableCollection[object]]::new()
+$script:ProbedByKey = @{}
 $script:AllBucketApps = [System.Collections.Generic.List[object]]::new()
 $script:FilteredBucketApps = [System.Collections.ObjectModel.ObservableCollection[object]]::new()
 $script:IsBusy = $false
 $script:ActiveJob = $null
 $script:LogQueue = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
 
-$controls['DgSubmitFiles'].ItemsSource = $script:SubmitFiles
+$controls['LbProbedTargets'].ItemsSource = $script:ProbedResults
 $controls['DgBucketApps'].ItemsSource = $script:FilteredBucketApps
 
 function Add-GuiLog {
@@ -102,6 +106,20 @@ $logTimer.Interval = [TimeSpan]::FromMilliseconds(120)
 $logTimer.Add_Tick({ Flush-LogQueue })
 $logTimer.Start()
 
+function Update-StepButtons {
+    $controls['BtnCreateManifest'].IsEnabled = (-not $script:IsBusy) -and $script:CanCreateManifest
+    $controls['BtnWriteLocal'].IsEnabled = (-not $script:IsBusy) -and $script:CanWriteLocal
+    $controls['BtnPushGenerated'].IsEnabled = (-not $script:IsBusy) -and $script:CanPushGenerated
+}
+
+function Reset-GeneratePipeline {
+    $script:LastGeneratedItems.Clear()
+    $script:LastSavedItems.Clear()
+    $script:CanWriteLocal = $false
+    $script:CanPushGenerated = $false
+    Update-StepButtons
+}
+
 function Set-BusyState {
     param(
         [bool]$Busy,
@@ -116,10 +134,10 @@ function Set-BusyState {
         $controls['TxtFooterStatus'].Text = '就绪'
     }
     foreach ($btnName in 'BtnGitHubLogin', 'BtnGitHubLogout', 'BtnRefreshStatus',
-        'BtnGeneratePreview', 'BtnSaveOnly', 'BtnGenerateAndSubmit',
-        'BtnCheckSelected', 'BtnSubmitSelected', 'BtnRefreshApps', 'BtnDeleteApps') {
+        'BtnProbeAssets', 'BtnRefreshApps', 'BtnDeleteLocalApps', 'BtnDeleteApps') {
         $controls[$btnName].IsEnabled = (-not $Busy)
     }
+    Update-StepButtons
 }
 
 function Start-GuiWork {
@@ -270,14 +288,16 @@ function Update-HeaderBadgeUI {
         $controls['AuthBadgeBorder'].Background = ConvertTo-Brush '#FFEBE9'
         $controls['AuthBadgeBorder'].BorderBrush = ConvertTo-Brush '#CF222E'
         $controls['TxtAuthStatus'].Foreground = ConvertTo-Brush '#CF222E'
-        $controls['BtnGitHubLogout'].IsEnabled = $false
+        $controls['BtnGitHubLogin'].Visibility = 'Visible'
+        $controls['BtnGitHubLogout'].Visibility = 'Collapsed'
     }
     elseif (-not $info.Auth) {
         $controls['TxtAuthStatus'].Text = 'GitHub: 未登录'
         $controls['AuthBadgeBorder'].Background = ConvertTo-Brush '#FFF8C5'
         $controls['AuthBadgeBorder'].BorderBrush = ConvertTo-Brush '#D4A72C'
         $controls['TxtAuthStatus'].Foreground = ConvertTo-Brush '#7D4E00'
-        $controls['BtnGitHubLogout'].IsEnabled = $false
+        $controls['BtnGitHubLogin'].Visibility = 'Visible'
+        $controls['BtnGitHubLogout'].Visibility = 'Collapsed'
     }
     else {
         $permLabel = if ($info.Perms -and $info.Perms.CanPush) { '可直推' } else { 'Fork+PR' }
@@ -285,7 +305,8 @@ function Update-HeaderBadgeUI {
         $controls['AuthBadgeBorder'].Background = ConvertTo-Brush '#DAFBE1'
         $controls['AuthBadgeBorder'].BorderBrush = ConvertTo-Brush '#2DA44E'
         $controls['TxtAuthStatus'].Foreground = ConvertTo-Brush '#1A7F37'
-        $controls['BtnGitHubLogout'].IsEnabled = $true
+        $controls['BtnGitHubLogin'].Visibility = 'Collapsed'
+        $controls['BtnGitHubLogout'].Visibility = 'Visible'
     }
 }
 
@@ -360,23 +381,45 @@ function Load-InitialData {
     }
 }
 
+function Get-SelectedPrefer {
+    $item = $controls['CmbPrefer'].SelectedItem
+    if ($item -and $item.Tag) { return [string]$item.Tag }
+    return 'portable'
+}
+
+function Clear-ProbeAssetsPanel {
+    $script:ProbedResults.Clear()
+    $script:ProbedByKey = @{}
+    $script:CanCreateManifest = $false
+    $controls['DgProbeAssets'].ItemsSource = $null
+    $controls['TxtProbeInfo'].Text = ''
+    $controls['LbProbedTargets'].Visibility = 'Collapsed'
+    $controls['ColProbeTargets'].Width = [System.Windows.GridLength]::new(0)
+    $controls['PanelProbeAssets'].Visibility = 'Collapsed'
+    Reset-GeneratePipeline
+}
+
+function Show-ProbedTargetEntry {
+    param($Entry)
+    if ($null -eq $Entry) { return }
+    try { [void]$controls['DgProbeAssets'].CommitEdit() } catch { }
+    $controls['DgProbeAssets'].ItemsSource = $Entry.Items
+    $controls['TxtProbeInfo'].Text = "$($Entry.Target) · $($Entry.Version)（共 $($Entry.Items.Count) 项）"
+}
+
 function Get-GuiGenerationOptions {
     $opts = @{}
     $map = @{
-        AppName       = 'OptAppName'
-        Publisher     = 'OptPublisher'
-        Description   = 'OptDescription'
-        Homepage      = 'OptHomepage'
-        License       = 'OptLicense'
-        Tag           = 'OptTag'
-        Version       = 'OptVersion'
-        Asset         = 'OptAsset'
-        Ext           = 'OptExt'
-        Bin           = 'OptBin'
-        Shortcuts     = 'OptShortcuts'
-        ExtractDir    = 'OptExtractDir'
-        ExtractTo     = 'OptExtractTo'
-        Uninstaller   = 'OptUninstaller'
+        AppName     = 'OptAppName'
+        Description = 'OptDescription'
+        Homepage    = 'OptHomepage'
+        License     = 'OptLicense'
+        Bin         = 'OptBin'
+        Shortcuts   = 'OptShortcuts'
+        Link        = 'OptLink'
+        Cleanup     = 'OptCleanup'
+        Persist     = 'OptPersist'
+        Uninstaller = 'OptUninstaller'
     }
     foreach ($k in $map.Keys) {
         $v = [string]$controls[$map[$k]].Text
@@ -384,11 +427,8 @@ function Get-GuiGenerationOptions {
             $opts[$k] = $v.Trim()
         }
     }
-    $selType = $controls['OptInstallerType'].SelectedItem
-    if ($selType -and $selType.Content) {
-        $opts['InstallerType'] = [string]$selType.Content
-    }
     $opts['NoHooks'] = [bool]$controls['ChkNoHooks'].IsChecked
+    $opts['Prefer'] = Get-SelectedPrefer
     return $opts
 }
 
@@ -406,57 +446,198 @@ function Split-GuiTargets {
         $p = $part.Trim()
         if ($p -and $seen.Add($p)) { $list.Add($p) }
     }
-    return @($list)
+    return $list.ToArray()
 }
 
-function Invoke-GuiGenerateAction {
-    param(
-        [switch]$SaveFiles,
-        [switch]$SubmitAfter
-    )
+function Invoke-GuiPushStep {
+    if ($script:LastSavedItems.Count -eq 0) {
+        [System.Windows.MessageBox]::Show('请先完成「3. 写入本地」，再执行提交并推送。', '提示', 'OK', 'Warning') | Out-Null
+        return
+    }
+    $items = @($script:LastSavedItems)
+    $mode = Get-SelectedMode
+    $dryRun = [bool]$controls['ChkDryRun'].IsChecked
+    Set-PreviewBadge -Text '正在提交推送...' -Kind 'idle'
+
+    Start-GuiWork -StatusText "正在提交并推送 $($items.Count) 个 manifest..." -Arguments @{
+        Items  = $items
+        Mode   = $mode
+        DryRun = $dryRun
+    } -Work {
+        param($a)
+        Write-Title '提交并推送'
+        return (Invoke-SubmitChanges -Items $a.Items -Mode $a.Mode -DryRun:$a.DryRun)
+    } -OnComplete {
+        param($res, $err)
+        if ($err) {
+            Set-PreviewBadge -Text '提交失败' -Kind 'error'
+            Add-GuiLog 'error' "提交失败: $err"
+            return
+        }
+        $ok = [bool]($res | Select-Object -Last 1)
+        if ($ok) {
+            $script:CanPushGenerated = $false
+            Update-StepButtons
+            $label = if ([bool]$controls['ChkDryRun'].IsChecked) { '演练提交完成' } else { '已提交并推送' }
+            Set-PreviewBadge -Text $label -Kind 'ok'
+            Add-GuiLog 'ok' '提交/推送流程已完成。'
+            if (-not [bool]$controls['ChkDryRun'].IsChecked) { Load-BucketApps }
+        }
+        else {
+            Set-PreviewBadge -Text '提交未完成' -Kind 'warn'
+            Add-GuiLog 'warn' '提交/推送未完成，请查看日志。'
+        }
+    }
+}
+
+function Invoke-GuiWriteLocalStep {
+    param([switch]$AutoPush)
+    $validItems = @($script:LastGeneratedItems | Where-Object { $_.Valid })
+    if ($validItems.Count -eq 0) {
+        [System.Windows.MessageBox]::Show('没有通过基础校验的 manifest，请先执行「2. 创建并校验」。', '提示', 'OK', 'Warning') | Out-Null
+        return
+    }
+    $warnItems = @($validItems | Where-Object { $_.Checkver -and $_.Checkver.Ran -and -not $_.Checkver.Passed })
+    if ($warnItems.Count -gt 0 -and -not $AutoPush) {
+        $names = ($warnItems | ForEach-Object { $_.AppName }) -join ', '
+        $ans = [System.Windows.MessageBox]::Show("以下应用 checkver 校验存在异常，仍要写入本地吗？`n$names", '确认写入', 'YesNo', 'Warning')
+        if ($ans -ne 'Yes') { return }
+    }
+
+    $dryRun = [bool]$controls['ChkDryRun'].IsChecked
+    $script:LastSavedItems.Clear()
+    $written = 0
+    foreach ($it in $validItems) {
+        try {
+            if ($dryRun) {
+                Add-GuiLog 'info' "[DryRun] 将写入: $($it.DestPath)"
+            }
+            else {
+                $dir = Split-Path -Parent $it.DestPath
+                if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+                    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+                }
+                [System.IO.File]::WriteAllText($it.DestPath, $it.Json, [System.Text.UTF8Encoding]::new($false))
+                Add-GuiLog 'ok' "已写入本地: $($it.DestPath)"
+            }
+            $script:LastSavedItems.Add([pscustomobject]@{
+                    Path    = $it.DestPath
+                    AppName = $it.AppName
+                    Version = $it.Version
+                    Source  = $it.Source
+                    Kind    = 'upsert'
+                })
+            $written++
+        }
+        catch {
+            Add-GuiLog 'error' "写入 $($it.AppName) 失败: $($_.Exception.Message)"
+        }
+    }
+    Flush-LogQueue
+
+    if ($written -eq 0) {
+        Set-PreviewBadge -Text '写入本地失败' -Kind 'error'
+        return
+    }
+
+    $script:CanWriteLocal = $false
+    $script:CanPushGenerated = $true
+    Update-StepButtons
+    $badgePrefix = if ($dryRun) { '[DryRun] 准备推送' } else { "已写入本地 $written 个 · 待推送" }
+    Set-PreviewBadge -Text $badgePrefix -Kind 'ok'
+
+    if ($AutoPush) {
+        Invoke-GuiPushStep
+    }
+    elseif (-not $dryRun) {
+        Load-BucketApps
+    }
+}
+
+function Invoke-GuiCreateStep {
     $rawTargets = [string]$controls['TxtTargets'].Text
-    $targets = Split-GuiTargets -Text $rawTargets
+    $targets = @(Split-GuiTargets -Text $rawTargets)
     if ($targets.Count -eq 0) {
         [System.Windows.MessageBox]::Show('请先输入至少一个 GitHub 仓库或 winget 包 ID。', '提示', 'OK', 'Warning') | Out-Null
         return
     }
     $source = if ($controls['RbGitHub'].IsChecked) { 'github' } else { 'winget' }
-    $opts = Get-GuiGenerationOptions
-    $mode = Get-SelectedMode
-    $dryRun = [bool]$controls['ChkDryRun'].IsChecked
-    $noSubmit = [bool]$controls['ChkNoSubmit'].IsChecked
-    if ($SubmitAfter -and $noSubmit) {
-        $noSubmit = $false
+    if ($script:ProbedResults.Count -eq 0 -or $controls['PanelProbeAssets'].Visibility -ne 'Visible') {
+        [System.Windows.MessageBox]::Show('请先点击「1. 探测资源」查看并确认包类型，再进行创建和校验。', '提示', 'OK', 'Warning') | Out-Null
+        return
     }
+    $opts = Get-GuiGenerationOptions
 
-    $statusText = if ($SubmitAfter) { "正在生成并提交 $($targets.Count) 个目标..." }
-                  elseif ($SaveFiles) { "正在生成并写入 $($targets.Count) 个目标..." }
-                  else { "正在生成并校验 $($targets.Count) 个目标..." }
+    # Require every probed target to have at least one checked package
+    $targetOverrides = @{}
+    $effectiveTargets = [System.Collections.Generic.List[string]]::new()
+    try { [void]$controls['DgProbeAssets'].CommitEdit() } catch { }
+    foreach ($t in $targets) {
+        $key = "$source|$t"
+        if (-not $script:ProbedByKey.ContainsKey($key)) {
+            Add-GuiLog 'warn' "跳过未探测的目标: $t"
+            continue
+        }
+        $entry = $script:ProbedByKey[$key]
+        $checked = @($entry.Items | Where-Object { $_.Selected })
+        if ($checked.Count -eq 0) {
+            [System.Windows.MessageBox]::Show("目标 $($entry.Target) 没有勾选任何资源，请至少勾选一项。", '提示', 'OK', 'Warning') | Out-Null
+            return
+        }
+        $ov = @{}
+        if ($source -eq 'github') {
+            $specs = foreach ($c in $checked) {
+                if ($c.Arch -in '64bit', '32bit', 'arm64') { "$($c.Arch)=$($c.Name)" } else { $c.Name }
+            }
+            $ov['Asset'] = ($specs -join ',')
+        }
+        elseif ($source -eq 'winget') {
+            $exts = @($checked | ForEach-Object { $_.Ext } | Where-Object { $_ } | Select-Object -Unique)
+            if ($exts.Count -gt 1) {
+                Add-GuiLog 'warn' "$($entry.Target): winget 每次只能使用一种扩展名（已勾选: $($exts -join ', ')），将使用 .$($exts[0])。"
+            }
+            if ($exts.Count -gt 0) { $ov['Ext'] = $exts[0] }
+        }
+        if ($ov.Count -gt 0 -or $entry.Prefetched) {
+            if ($entry.Prefetched) { $ov['Prefetched'] = $entry.Prefetched }
+            $targetOverrides[$t] = $ov
+        }
+        $effectiveTargets.Add($t)
+    }
+    if ($effectiveTargets.Count -eq 0) {
+        [System.Windows.MessageBox]::Show('当前输入与已探测目标不匹配，请重新点击「1. 探测资源」。', '提示', 'OK', 'Warning') | Out-Null
+        return
+    }
+    $targets = $effectiveTargets.ToArray()
 
-    Set-PreviewBadge -Text '生成中...' -Kind 'idle'
+    Reset-GeneratePipeline
+    Set-PreviewBadge -Text '正在创建并校验...' -Kind 'idle'
 
-    Start-GuiWork -StatusText $statusText -Arguments @{
-        Source      = $source
-        Targets     = $targets
-        Options     = $opts
-        SaveFiles   = [bool]$SaveFiles
-        SubmitAfter = [bool]$SubmitAfter
-        Mode        = $mode
-        DryRun      = $dryRun
-        NoSubmit    = $noSubmit
+    Start-GuiWork -StatusText "正在创建并校验 $($targets.Count) 个目标..." -Arguments @{
+        Source          = $source
+        Targets         = $targets
+        Options         = $opts
+        TargetOverrides = $targetOverrides
     } -Work {
         param($a)
         $isBatch = $a.Targets.Count -gt 1
         $generated = [System.Collections.Generic.List[object]]::new()
         $failed = [System.Collections.Generic.List[object]]::new()
-        $submitItems = [System.Collections.Generic.List[object]]::new()
         $usedPaths = @{}
 
         foreach ($target in $a.Targets) {
             $tmp = $null
             try {
-                Write-Title "生成: $target"
-                $runOpts = if ($isBatch) { @{ NoHooks = [bool]$a.Options['NoHooks'] } } else { $a.Options }
+                Write-Title "创建: $target"
+                $runOpts = if ($isBatch) { @{ NoHooks = [bool]$a.Options['NoHooks']; Prefer = [string]$a.Options['Prefer'] } } else { $a.Options.Clone() }
+                if ($a.TargetOverrides -and $a.TargetOverrides.ContainsKey($target)) {
+                    $ov = $a.TargetOverrides[$target]
+                    foreach ($ok in $ov.Keys) {
+                        if (-not $runOpts.ContainsKey($ok) -or [string]::IsNullOrWhiteSpace([string]$runOpts[$ok])) {
+                            $runOpts[$ok] = $ov[$ok]
+                        }
+                    }
+                }
                 $res = if ($a.Source -eq 'github') {
                     New-GitHubManifest -Repo $target -Options $runOpts
                 }
@@ -495,45 +676,19 @@ function Invoke-GuiGenerateAction {
                     Write-WarnMsg "checkver 未运行: $($cv.Output)"
                 }
 
-                $savedPath = $null
-                if ($a.SaveFiles -or $a.SubmitAfter) {
-                    if (-not $val.Valid) {
-                        Write-ErrorMsg "校验未通过，跳过写入: $target"
-                        $failed.Add([pscustomobject]@{ Target = $target; Reason = ($val.Errors -join '; ') })
-                        continue
-                    }
-                    if ($a.DryRun) {
-                        Write-Info "[DryRun] 将写入: $destPath"
-                        $savedPath = $destPath
-                    }
-                    else {
-                        Write-ManifestFile -Path $destPath -Manifest $res.Manifest
-                        Write-Ok "已写入: $destPath"
-                        $savedPath = $destPath
-                    }
-                    $submitItems.Add([pscustomobject]@{
-                        Path    = $savedPath
-                        AppName = $res.AppName
-                        Version = $res.Version
-                        Source  = $res.Source
-                        Kind    = 'upsert'
-                    })
-                }
-
                 $generated.Add([pscustomobject]@{
-                    Target    = $target
-                    AppName   = $res.AppName
-                    Version   = $res.Version
-                    Source    = $res.Source
-                    DestPath  = $destPath
-                    Json      = $jsonText
-                    Valid     = $val.Valid
-                    Checkver  = $cv
-                    Saved     = [bool]$savedPath
+                    Target   = $target
+                    AppName  = $res.AppName
+                    Version  = $res.Version
+                    Source   = $res.Source
+                    DestPath = $destPath
+                    Json     = $jsonText
+                    Valid    = $val.Valid
+                    Checkver = $cv
                 })
             }
             catch {
-                Write-ErrorMsg "生成 $target 失败: $($_.Exception.Message)"
+                Write-ErrorMsg "创建 $target 失败: $($_.Exception.Message)"
                 $failed.Add([pscustomobject]@{ Target = $target; Reason = $_.Exception.Message })
             }
             finally {
@@ -541,17 +696,9 @@ function Invoke-GuiGenerateAction {
             }
         }
 
-        $submittedOk = $null
-        if ($a.SubmitAfter -and -not $a.NoSubmit -and $submitItems.Count -gt 0) {
-            Write-Title '提交并推送'
-            $submittedOk = Invoke-SubmitChanges -Items $submitItems.ToArray() -Mode $a.Mode -DryRun:$a.DryRun
-        }
-
         return [pscustomobject]@{
-            Generated   = $generated.ToArray()
-            Failed      = $failed.ToArray()
-            SubmittedOk = $submittedOk
-            SavedCount  = $submitItems.Count
+            Generated = $generated.ToArray()
+            Failed    = $failed.ToArray()
         }
     } -OnComplete {
         param($res, $err)
@@ -571,7 +718,7 @@ function Invoke-GuiGenerateAction {
                 Set-PreviewBadge -Text "基础校验未通过 ($($g.AppName))" -Kind 'error'
             }
             elseif ($g.Checkver.Ran -and $g.Checkver.Passed) {
-                Set-PreviewBadge -Text "校验通过 · $($g.AppName) $($g.Version)" -Kind 'ok'
+                Set-PreviewBadge -Text "校验通过 · $($g.AppName) $($g.Version)（可写入本地）" -Kind 'ok'
             }
             else {
                 Set-PreviewBadge -Text "基础通过 · checkver 需确认" -Kind 'warn'
@@ -579,7 +726,7 @@ function Invoke-GuiGenerateAction {
         }
         elseif ($data.Generated.Count -gt 1) {
             $previewSb = [System.Text.StringBuilder]::new()
-            [void]$previewSb.AppendLine("// 批量完成: 成功 $($data.Generated.Count) 个，失败 $($data.Failed.Count) 个")
+            [void]$previewSb.AppendLine("// 批量校验完成: 成功 $($data.Generated.Count) 个，失败 $($data.Failed.Count) 个")
             [void]$previewSb.AppendLine()
             foreach ($g in $data.Generated) {
                 $st = if ($g.Valid -and $g.Checkver.Passed) { 'OK' } elseif ($g.Valid) { 'WARN' } else { 'FAIL' }
@@ -590,19 +737,28 @@ function Invoke-GuiGenerateAction {
             }
             $controls['TxtManifestPreview'].Text = $previewSb.ToString()
             $kind = if ($data.Failed.Count -eq 0) { 'ok' } else { 'warn' }
-            Set-PreviewBadge -Text "批量: $($data.Generated.Count) 成功 / $($data.Failed.Count) 失败" -Kind $kind
+            Set-PreviewBadge -Text "批量: $($data.Generated.Count) 成功 / $($data.Failed.Count) 失败（可写入本地）" -Kind $kind
         }
         else {
-            $controls['TxtManifestPreview'].Text = "// 生成失败，请查看下方日志详情。"
+            $controls['TxtManifestPreview'].Text = "// 创建失败，请查看下方日志详情。"
             Set-PreviewBadge -Text '全部失败' -Kind 'error'
         }
 
-        if ($null -ne $data.SubmittedOk) {
-            if ($data.SubmittedOk) {
-                Add-GuiLog 'ok' '提交/推送流程已完成。'
+        $validCount = @($data.Generated | Where-Object { $_.Valid }).Count
+        $script:CanWriteLocal = ($validCount -gt 0)
+        $script:CanPushGenerated = $false
+        Update-StepButtons
+
+        $allPassed = ($data.Failed.Count -eq 0) -and ($data.Generated.Count -gt 0) -and (@($data.Generated | Where-Object { -not $_.Valid -or ($_.Checkver.Ran -and -not $_.Checkver.Passed) }).Count -eq 0)
+        $autoSave = [bool]$controls['ChkAutoSave'].IsChecked
+        $autoPush = [bool]$controls['ChkAutoPush'].IsChecked
+        if ($autoSave) {
+            if ($allPassed) {
+                Add-GuiLog 'step' '校验全部通过，自动执行下一步：写入本地...'
+                Invoke-GuiWriteLocalStep -AutoPush:$autoPush
             }
             else {
-                Add-GuiLog 'warn' '提交/推送未完成，请查看日志。'
+                Add-GuiLog 'warn' '存在失败或 checkver 异常项，已暂停在预览阶段，请检查后再决定是否点击「3. 写入本地」。'
             }
         }
     }
@@ -650,10 +806,117 @@ function Load-BucketApps {
 
 # Event bindings
 $controls['RbGitHub'].Add_Checked({
-    $controls['LblTargetHint'].Text = '2. 输入 GitHub 仓库（owner/repo 或 URL，支持多行/逗号批量）'
+    $controls['LblTargetHint'].Text = '2. 输入仓库（可换行批量添加）'
+    Clear-ProbeAssetsPanel
 })
 $controls['RbWinget'].Add_Checked({
-    $controls['LblTargetHint'].Text = '2. 输入 winget PackageIdentifier（支持多行/逗号批量）'
+    $controls['LblTargetHint'].Text = '2. 输入包名（可换行批量添加）'
+    Clear-ProbeAssetsPanel
+})
+$controls['TxtTargets'].Add_TextChanged({
+    Clear-ProbeAssetsPanel
+})
+$controls['ChkAutoPush'].Add_Checked({
+    $controls['ChkAutoSave'].IsChecked = $true
+})
+$controls['ChkAutoSave'].Add_Unchecked({
+    $controls['ChkAutoPush'].IsChecked = $false
+})
+$controls['BtnClearProbe'].Add_Click({ Clear-ProbeAssetsPanel })
+$controls['LbProbedTargets'].Add_SelectionChanged({
+    $sel = $controls['LbProbedTargets'].SelectedItem
+    if ($sel) { Show-ProbedTargetEntry -Entry $sel }
+})
+
+$controls['BtnProbeAssets'].Add_Click({
+    $targets = @(Split-GuiTargets -Text ([string]$controls['TxtTargets'].Text))
+    if ($targets.Count -eq 0) {
+        [System.Windows.MessageBox]::Show('请先输入至少一个 GitHub 仓库或 winget 包 ID。', '提示', 'OK', 'Warning') | Out-Null
+        return
+    }
+    $source = if ($controls['RbGitHub'].IsChecked) { 'github' } else { 'winget' }
+    $prefer = Get-SelectedPrefer
+
+    Start-GuiWork -StatusText "正在探测 $($targets.Count) 个目标的可用资源..." -Arguments @{
+        Source  = $source
+        Targets = $targets
+        Prefer  = $prefer
+        Tag     = ''
+        Version = ''
+    } -Work {
+        param($a)
+        $results = [System.Collections.Generic.List[object]]::new()
+        $failed = [System.Collections.Generic.List[object]]::new()
+        $idx = 0
+        foreach ($t in $a.Targets) {
+            $idx++
+            try {
+                if ($a.Targets.Count -gt 1) { Write-Title "探测 $idx/$($a.Targets.Count): $t" }
+                $probe = if ($a.Source -eq 'github') {
+                    Get-GitHubReleaseProbe -Repo $t -Tag $a.Tag -Prefer $a.Prefer
+                }
+                else {
+                    Get-WingetPackageProbe -PackageId $t -Version $a.Version -Prefer $a.Prefer
+                }
+                $results.Add([pscustomobject]@{
+                        RawTarget = $t
+                        Probe     = $probe
+                    })
+            }
+            catch {
+                Write-ErrorMsg "探测 $t 失败: $($_.Exception.Message)"
+                $failed.Add([pscustomobject]@{ Target = $t; Reason = $_.Exception.Message })
+            }
+        }
+        return [pscustomobject]@{
+            Results = $results.ToArray()
+            Failed  = $failed.ToArray()
+        }
+    } -OnComplete {
+        param($res, $err)
+        if ($err) {
+            Add-GuiLog 'error' "探测资源失败: $err"
+            return
+        }
+        $data = $res | Select-Object -Last 1
+        Clear-ProbeAssetsPanel
+        foreach ($r in @($data.Results)) {
+            $probe = $r.Probe
+            $obsItems = [System.Collections.ObjectModel.ObservableCollection[object]]::new()
+            foreach ($it in @($probe.Items)) { $obsItems.Add($it) }
+            $entry = [pscustomobject]@{
+                RawTarget    = $r.RawTarget
+                Source       = $probe.Source
+                Target       = $probe.Target
+                Version      = $probe.Version
+                DisplayLabel = "$($probe.Target) ($($probe.Version))"
+                Items        = $obsItems
+                Prefetched   = $probe.Prefetched
+            }
+            $script:ProbedResults.Add($entry)
+            $script:ProbedByKey["$($probe.Source)|$($r.RawTarget)"] = $entry
+        }
+        if ($script:ProbedResults.Count -eq 0) {
+            Add-GuiLog 'warn' '没有探测到任何可用资源。'
+            return
+        }
+        if ($script:ProbedResults.Count -gt 1) {
+            $controls['ColProbeTargets'].Width = [System.Windows.GridLength]::new(185)
+            $controls['LbProbedTargets'].Visibility = 'Visible'
+        }
+        else {
+            $controls['ColProbeTargets'].Width = [System.Windows.GridLength]::new(0)
+            $controls['LbProbedTargets'].Visibility = 'Collapsed'
+        }
+        $controls['PanelProbeAssets'].Visibility = 'Visible'
+        $controls['LbProbedTargets'].SelectedIndex = 0
+        Show-ProbedTargetEntry -Entry $script:ProbedResults[0]
+        $script:CanCreateManifest = $true
+        Update-StepButtons
+
+        $failText = if ($data.Failed.Count -gt 0) { "，失败 $($data.Failed.Count) 个" } else { '' }
+        Add-GuiLog 'ok' "探测完成: 成功 $($script:ProbedResults.Count) 个$failText。确认勾选后点击「2. 创建并校验」。"
+    }
 })
 
 $controls['BtnRefreshStatus'].Add_Click({ Update-HeaderStatus })
@@ -690,9 +953,9 @@ $controls['BtnGitHubLogout'].Add_Click({
     }
 })
 
-$controls['BtnGeneratePreview'].Add_Click({ Invoke-GuiGenerateAction })
-$controls['BtnSaveOnly'].Add_Click({ Invoke-GuiGenerateAction -SaveFiles })
-$controls['BtnGenerateAndSubmit'].Add_Click({ Invoke-GuiGenerateAction -SaveFiles -SubmitAfter })
+$controls['BtnCreateManifest'].Add_Click({ Invoke-GuiCreateStep })
+$controls['BtnWriteLocal'].Add_Click({ Invoke-GuiWriteLocalStep })
+$controls['BtnPushGenerated'].Add_Click({ Invoke-GuiPushStep })
 
 $controls['BtnCopyPreview'].Add_Click({
     if ($controls['TxtManifestPreview'].Text) {
@@ -701,142 +964,7 @@ $controls['BtnCopyPreview'].Add_Click({
     }
 })
 
-# Tab 2: Check & Submit
-$controls['BtnAddManifestFiles'].Add_Click({
-    $dlg = [System.Windows.Forms.OpenFileDialog]::new()
-    $dlg.Filter = 'Scoop Manifest (*.json)|*.json|所有文件 (*.*)|*.*'
-    $dlg.Multiselect = $true
-    $bucketDir = Join-Path $script:RepoRoot 'bucket'
-    if (Test-Path -LiteralPath $bucketDir) { $dlg.InitialDirectory = $bucketDir }
-    if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
-    foreach ($f in $dlg.FileNames) {
-        if ($script:SubmitFiles | Where-Object { $_.Path -ieq $f }) { continue }
-        $appName = [System.IO.Path]::GetFileNameWithoutExtension($f)
-        $version = ''
-        $source = ''
-        try {
-            $j = [System.IO.File]::ReadAllText($f) | ConvertFrom-Json
-            $version = [string]$j.version
-            $source = if ($j.checkver.winget) { 'winget' } elseif ($j.checkver.github) { 'github' } else { 'manual' }
-        }
-        catch { }
-        $script:SubmitFiles.Add([pscustomobject]@{
-            AppName = $appName
-            Version = $version
-            Source  = $source
-            Status  = '待校验'
-            Path    = $f
-        })
-    }
-})
-
-$controls['BtnRemoveSelectedFiles'].Add_Click({
-    $selected = @($controls['DgSubmitFiles'].SelectedItems)
-    foreach ($item in $selected) { [void]$script:SubmitFiles.Remove($item) }
-})
-
-$controls['BtnClearManifestFiles'].Add_Click({
-    $script:SubmitFiles.Clear()
-    $controls['TxtCheckDetails'].Text = ''
-})
-
-$controls['BtnCheckSelected'].Add_Click({
-    if ($script:SubmitFiles.Count -eq 0) {
-        [System.Windows.MessageBox]::Show('请先添加至少一个 manifest 文件。', '提示', 'OK', 'Warning') | Out-Null
-        return
-    }
-    $paths = @($script:SubmitFiles | ForEach-Object { $_.Path })
-    Start-GuiWork -StatusText "正在校验 $($paths.Count) 个 manifest..." -Arguments @{ Paths = $paths } -Work {
-        param($a)
-        $results = @()
-        foreach ($p in $a.Paths) {
-            $val = Test-ManifestFile -Path $p
-            $ver = ''
-            try { $ver = [string](([System.IO.File]::ReadAllText($p) | ConvertFrom-Json).version) } catch { }
-            $cv = if ($val.Valid) { Test-ManifestCheckver -ManifestPath $p -ExpectedVersion $ver } else { $null }
-            $results += [pscustomobject]@{
-                Path     = $p
-                Valid    = $val.Valid
-                Errors   = $val.Errors.ToArray()
-                Checkver = $cv
-            }
-        }
-        return $results
-    } -OnComplete {
-        param($res, $err)
-        if ($err) { Add-GuiLog 'error' $err; return }
-        $sb = [System.Text.StringBuilder]::new()
-        foreach ($r in @($res)) {
-            $row = $script:SubmitFiles | Where-Object { $_.Path -ieq $r.Path } | Select-Object -First 1
-            if ($row) {
-                $status = if (-not $r.Valid) { '基础校验失败' }
-                          elseif ($r.Checkver -and $r.Checkver.Ran -and $r.Checkver.Passed) { '通过' }
-                          elseif ($r.Checkver -and $r.Checkver.Ran) { 'checkver 异常' }
-                          else { '基础通过' }
-                $idx = $script:SubmitFiles.IndexOf($row)
-                if ($idx -ge 0) {
-                    $script:SubmitFiles[$idx] = [pscustomobject]@{
-                        AppName = $row.AppName
-                        Version = $row.Version
-                        Source  = $row.Source
-                        Status  = $status
-                        Path    = $row.Path
-                    }
-                }
-            }
-            [void]$sb.AppendLine("=== $($r.Path) ===")
-            if (-not $r.Valid) {
-                foreach ($e in $r.Errors) { [void]$sb.AppendLine("  [x] $e") }
-            }
-            else {
-                [void]$sb.AppendLine('  [OK] JSON 与基础字段校验通过')
-                if ($r.Checkver) {
-                    [void]$sb.AppendLine("  checkver: $($r.Checkver.Output)")
-                }
-            }
-            [void]$sb.AppendLine()
-        }
-        $controls['TxtCheckDetails'].Text = $sb.ToString()
-    }
-})
-
-$controls['BtnSubmitSelected'].Add_Click({
-    if ($script:SubmitFiles.Count -eq 0) {
-        [System.Windows.MessageBox]::Show('请先添加至少一个 manifest 文件。', '提示', 'OK', 'Warning') | Out-Null
-        return
-    }
-    $items = @($script:SubmitFiles | ForEach-Object {
-        [pscustomobject]@{
-            Path    = $_.Path
-            AppName = $_.AppName
-            Version = $_.Version
-            Source  = $_.Source
-            Kind    = 'upsert'
-        }
-    })
-    $mode = Get-SelectedMode
-    $dryRun = [bool]$controls['ChkDryRun'].IsChecked
-    Start-GuiWork -StatusText "正在提交 $($items.Count) 个 manifest..." -Arguments @{
-        Items  = $items
-        Mode   = $mode
-        DryRun = $dryRun
-    } -Work {
-        param($a)
-        return (Invoke-SubmitChanges -Items $a.Items -Mode $a.Mode -DryRun:$a.DryRun)
-    } -OnComplete {
-        param($res, $err)
-        if ($err) { Add-GuiLog 'error' $err; return }
-        if ($res | Select-Object -Last 1) {
-            Add-GuiLog 'ok' '提交完成。'
-            Load-BucketApps
-        }
-        else {
-            Add-GuiLog 'warn' '提交未完成，请查看日志。'
-        }
-    }
-})
-
-# Tab 3: Manage Apps
+# Tab 2: Manage Apps
 $controls['TxtAppSearch'].Add_TextChanged({ Apply-BucketAppFilter })
 $controls['BtnRefreshApps'].Add_Click({ Load-BucketApps })
 $controls['BtnSelectAllApps'].Add_Click({
@@ -848,34 +976,41 @@ $controls['BtnUnselectAllApps'].Add_Click({
     $controls['DgBucketApps'].Items.Refresh()
 })
 
-$controls['BtnDeleteApps'].Add_Click({
+function Invoke-GuiDeleteApps {
+    param([switch]$LocalOnly)
+    [void]$controls['DgBucketApps'].CommitEdit()
     $selected = @($script:AllBucketApps | Where-Object { $_.Selected })
     if ($selected.Count -eq 0) {
         [System.Windows.MessageBox]::Show('请先勾选要删除的应用。', '提示', 'OK', 'Warning') | Out-Null
         return
     }
     $names = ($selected | ForEach-Object { $_.Name }) -join "`n  - "
-    $msg = "确认删除以下 $($selected.Count) 个应用？`n  - $names"
+    $msg = if ($LocalOnly) {
+        "确认仅从本地删除以下 $($selected.Count) 个应用？（不会执行 git 提交或推送）`n  - $names"
+    }
+    else {
+        "确认删除以下 $($selected.Count) 个应用并提交推送？`n  - $names"
+    }
     $ans = [System.Windows.MessageBox]::Show($msg, '确认删除', 'YesNo', 'Warning')
     if ($ans -ne 'Yes') { return }
 
     $mode = Get-SelectedMode
     $dryRun = [bool]$controls['ChkDryRun'].IsChecked
-    $noSubmit = [bool]$controls['ChkNoSubmit'].IsChecked
     $paths = @($selected | ForEach-Object { $_.FullPath })
+    $statusText = if ($LocalOnly) { "正在从本地删除 $($selected.Count) 个应用..." } else { "正在删除并提交 $($selected.Count) 个应用..." }
 
-    Start-GuiWork -StatusText "正在删除 $($selected.Count) 个应用..." -Arguments @{
-        Paths    = $paths
-        Mode     = $mode
-        DryRun   = $dryRun
-        NoSubmit = $noSubmit
+    Start-GuiWork -StatusText $statusText -Arguments @{
+        Paths     = $paths
+        Mode      = $mode
+        DryRun    = $dryRun
+        LocalOnly = [bool]$LocalOnly
     } -Work {
         param($a)
-        if ($a.NoSubmit -and -not $a.DryRun) {
+        if ($a.LocalOnly) {
             foreach ($p in $a.Paths) {
                 if (Test-Path -LiteralPath $p) {
                     Remove-Item -LiteralPath $p -Force
-                    Write-Ok "已删除文件: $p"
+                    Write-Ok "已仅从本地删除: $p"
                 }
                 Remove-EmptyParentDirectories -Path $p
             }
@@ -887,7 +1022,10 @@ $controls['BtnDeleteApps'].Add_Click({
         if ($err) { Add-GuiLog 'error' $err; return }
         Load-BucketApps
     }
-})
+}
+
+$controls['BtnDeleteLocalApps'].Add_Click({ Invoke-GuiDeleteApps -LocalOnly })
+$controls['BtnDeleteApps'].Add_Click({ Invoke-GuiDeleteApps })
 
 # Log buttons
 $controls['BtnCopyLog'].Add_Click({
