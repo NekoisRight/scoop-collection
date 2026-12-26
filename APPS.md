@@ -2,7 +2,7 @@
 
 > 本文件由 [`script/update-readme.ps1`](script/update-readme.ps1) 根据 `bucket/` 下的清单自动生成，请勿手动修改。
 
-共 **10** 个应用。
+共 **11** 个应用。
 
 | 应用 | 说明 |
 | --- | --- |
@@ -10,6 +10,7 @@
 | `abgox.scoop-i18n` | Scoop 的国际化解决方案(语言包)，提升不同语言的用户使用 Scoop 时的体验 \| An internationalization tool (language pack) for Scoop helps users of diff… |
 | `Anthropic.ClaudeCode` | 在终端中直接释放 Claude 的强大功能 \| Unleash Claude's raw power directly in your terminal |
 | `Dyang886.GameCheatsManager` | Easily download and manage single-player game cheats for your convenience |
+| `FloranceYeh.FilideFluctusCursor` | Windows 动态光标覆盖层引擎 |
 | `Gelenmedya.Rustyfiles` | A fast file manager for Windows and macOS that never freezes: tabs, dual panes, archives as folders, Quick Look-style p… |
 | `JanDeDobbeleer.OhMyPosh` | 适用于任何 shell 的提示主题引擎 \| A prompt theme engine for any shell |
 | `Koimsurai.Arke` | A fast, beautiful file explorer for Windows that never makes you wait. Built with Rust and GPUI. |

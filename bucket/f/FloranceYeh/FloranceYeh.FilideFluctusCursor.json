@@ -1,0 +1,49 @@
+{
+    "version": "1.4.0",
+    "description": "Windows 动态光标覆盖层引擎",
+    "homepage": "https://github.com/FloranceYeh/Filide-Fluctus-Cursor",
+    "license": {
+        "identifier": "GPL-3.0-only"
+    },
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/FloranceYeh/Filide-Fluctus-Cursor/releases/download/v1.4.0/Filide-Fluctus-Cursor-v1.4.0-windows-x64.zip",
+            "hash": "a0f80f773896631984edd91d2600643cea82f1db971876de436b7757d9c63b03"
+        }
+    },
+    "extract_to": "app",
+    "pre_install": [
+        "if (!$bucket) { $bucket = 'collection' }",
+        ". $bucketsdir\\$bucket\\util\\_.ps1",
+        "A-Start-Install"
+    ],
+    "post_install": [
+        "if (!$bucket) { $bucket = 'collection' }",
+        ". $bucketsdir\\$bucket\\util\\_.ps1",
+        "A-Complete-Install"
+    ],
+    "pre_uninstall": [
+        "if (!$bucket) { $bucket = 'collection' }",
+        ". $bucketsdir\\$bucket\\util\\_.ps1",
+        "A-Start-Uninstall",
+        "A-Stop-Process",
+        "A-Remove-Link"
+    ],
+    "post_uninstall": [
+        "if (!$bucket) { $bucket = 'collection' }",
+        ". $bucketsdir\\$bucket\\util\\_.ps1",
+        "A-Complete-Uninstall"
+    ],
+    "checkver": {
+        "github": {
+            "channel": "latest"
+        }
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/FloranceYeh/Filide-Fluctus-Cursor/releases/download/v$version/Filide-Fluctus-Cursor-v1.4.0-windows-x64.zip"
+            }
+        }
+    }
+}
