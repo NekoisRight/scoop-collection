@@ -7,12 +7,12 @@
 > 下方应用统计与 [APPS.md](APPS.md) 中的完整列表由 [`script/update-readme.ps1`](script/update-readme.ps1) 根据 `bucket/` 下的清单自动生成，新增或删除应用后无需手动修改（GitHub Actions 会自动更新；本地可运行 `pwsh -NoProfile -File .\script\update-readme.ps1`）。
 
 <!-- apps:start -->
-共 **10** 个应用，完整列表与说明见 [APPS.md](APPS.md)。
+共 **11** 个应用，完整列表与说明见 [APPS.md](APPS.md)。
 
 <details>
 <summary>应用名称列表</summary>
 
-`abgox.PSCompletions` · `abgox.scoop-i18n` · `Anthropic.ClaudeCode` · `Dyang886.GameCheatsManager` · `Gelenmedya.Rustyfiles` · `JanDeDobbeleer.OhMyPosh` · `Koimsurai.Arke` · `Predidit.Kazumi` · `RayLea.Argus` · `zTools.zTools`
+`abgox.PSCompletions` · `abgox.scoop-i18n` · `Anthropic.ClaudeCode` · `Dyang886.GameCheatsManager` · `FloranceYeh.FilideFluctusCursor` · `Gelenmedya.Rustyfiles` · `JanDeDobbeleer.OhMyPosh` · `Koimsurai.Arke` · `Predidit.Kazumi` · `RayLea.Argus` · `zTools.zTools`
 
 </details>
 <!-- apps:end -->
